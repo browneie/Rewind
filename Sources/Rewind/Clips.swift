@@ -89,7 +89,11 @@ struct ClipItem: Identifiable, Hashable {
 @MainActor
 final class ClipLibrary: ObservableObject {
     static let shared = ClipLibrary()
-    nonisolated static let limit = 5
+    /// How many clips are kept: enough for the Sidebar's "Earlier" list, or all of them while "View all" is open.
+    nonisolated static let limit = 12
+    @Published var showAll = false { didSet { if showAll != oldValue { refresh() } } }
+    /// How many clips there are (of the chosen game), shown or not.
+    @Published private(set) var total = 0
 
     @Published private(set) var items: [ClipItem] = []
     @Published private(set) var thumbs: [URL: NSImage] = [:]
@@ -113,13 +117,15 @@ final class ClipLibrary: ObservableObject {
         let busy = Controller.shared.router.recorder?.url // still being written
         let prefixes = Settings.shared.appPrefixes
         let filter = gameFilter
+        let limit = showAll ? Int.max : Self.limit
         scan?.cancel()
         scan = Task {
             let found = await Task.detached(priority: .userInitiated) {
-                ClipLibrary.recent(in: dir, excluding: busy, appPrefixes: prefixes, game: filter)
+                ClipLibrary.recent(in: dir, excluding: busy, appPrefixes: prefixes, game: filter, limit: limit)
             }.value
             guard !Task.isCancelled else { return }
             items = found.items
+            total = found.total
             games = found.games
             hasOther = found.hasOther
             if let filter, filter != Self.other, !found.games.contains(filter) { gameFilter = nil } // its last clip is gone
@@ -132,10 +138,11 @@ final class ClipLibrary: ObservableObject {
 
     /// The newest clips (of one game, with `game`), and every game the folder has clips of.
     nonisolated static func recent(in dir: URL, excluding busy: URL?, appPrefixes: [String] = [],
-                                   game: String? = nil) -> (items: [ClipItem], games: [String], hasOther: Bool) {
+                                   game: String? = nil, limit: Int = ClipLibrary.limit)
+        -> (items: [ClipItem], games: [String], hasOther: Bool, total: Int) {
         let keys: [URLResourceKey] = [.creationDateKey, .contentModificationDateKey, .isRegularFileKey]
         guard let files = try? FileManager.default.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { return ([], [], false) }
+            at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { return ([], [], false, 0) }
         let skip = busy?.standardizedFileURL
         let all = files.compactMap { url -> ClipItem? in
             guard Cleanup.isRewindFile(url.lastPathComponent, appPrefixes: appPrefixes) || ClipTags.get(url, .kind) != nil,
@@ -150,7 +157,7 @@ final class ClipLibrary: ObservableObject {
             if let g = item.game { if !games.contains(g) { games.append(g) } } else { hasOther = true }
         }
         let shown = game.map { g in all.filter { g == other ? $0.game == nil : $0.game == g } } ?? all
-        return (Array(shown.prefix(limit)), games, hasOther)
+        return (Array(shown.prefix(limit)), games, hasOther, shown.count)
     }
 
     private func load(_ item: ClipItem) async {

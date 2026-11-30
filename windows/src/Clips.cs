@@ -72,8 +72,20 @@ sealed record ClipItem(string FilePath, DateTime Date)
 /// The most recent clips, with thumbnails, lengths and sizes loaded in the background.
 static class ClipLibrary
 {
-    public const int Limit = 5;
+    /// How many clips are kept: enough for the Sidebar's "Earlier" list, or all of them while "View all" is open.
+    public const int Limit = 12;
     public static List<ClipItem> Items { get; private set; } = new();
+    /// Every clip (of the chosen game) instead of the newest few: the Sidebar's "View all".
+    public static bool ShowAll { get; private set; }
+    /// How many clips there are (of the chosen game), shown or not.
+    public static int Total { get; private set; }
+
+    public static void SetShowAll(bool on, bool refresh = true)
+    {
+        if (ShowAll == on) return;
+        ShowAll = on;
+        if (refresh) Refresh();
+    }
     /// The games clips were saved from, most recent first, and whether some clips aren't from any game.
     public static List<string> Games { get; private set; } = new();
     public static bool HasOther { get; private set; }
@@ -149,16 +161,18 @@ static class ClipLibrary
         var busy = Controller.Shared.Router.Recorder?.Path;
         var prefixes = Settings.Shared.AppPrefixes.ToList();
         var filter = GameFilter;
+        int limit = ShowAll ? int.MaxValue : Limit;
         var ui = System.Windows.Application.Current.Dispatcher;
         int gen = ++generation;
         // Shell thumbnails want an STA thread.
         var t = new Thread(() =>
         {
-            var (found, games, other) = Scan(dir, busy, prefixes, filter);
+            var (found, games, other, total) = Scan(dir, busy, prefixes, filter, limit);
             ui.BeginInvoke(() =>
             {
                 if (gen != generation) return;
                 Items = found;
+                Total = total;
                 Games = games;
                 HasOther = other;
                 if (GameFilter is { } g && g != Other && !games.Contains(g)) { GameFilter = null; Refresh(); return; } // its last clip is gone
@@ -188,7 +202,9 @@ static class ClipLibrary
     /// For --render-ui: loads a folder's clips right away instead of in the background.
     public static void LoadNow(string dir)
     {
-        (Items, Games, HasOther) = Scan(dir, null, Settings.Shared.AppPrefixes, null);
+        int total;
+        (Items, Games, HasOther, total) = Scan(dir, null, Settings.Shared.AppPrefixes, null, ShowAll ? int.MaxValue : Limit);
+        Total = total;
         foreach (var item in Items)
         {
             var (thumb, duration, size) = Load(item);
@@ -232,9 +248,10 @@ static class ClipLibrary
     public static List<ClipItem> Recent(string dir, string? busy, IEnumerable<string> prefixes) => Scan(dir, busy, prefixes, null).Items;
 
     /// The newest clips (of one game, with `game`), and every game the folder has clips of.
-    public static (List<ClipItem> Items, List<string> Games, bool HasOther) Scan(string dir, string? busy, IEnumerable<string> prefixes, string? game)
+    public static (List<ClipItem> Items, List<string> Games, bool HasOther, int Total) Scan(string dir, string? busy, IEnumerable<string> prefixes,
+                                                                                          string? game, int limit = Limit)
     {
-        if (!Directory.Exists(dir)) return (new(), new(), false);
+        if (!Directory.Exists(dir)) return (new(), new(), false, 0);
         var list = prefixes.ToList();
         var all = Directory.EnumerateFiles(dir)
             .Select(p => new FileInfo(p))
@@ -253,8 +270,8 @@ static class ClipLibrary
             if (g == null) other = true;
             else if (!games.Contains(g)) games.Add(g);
         }
-        var shown = game == null ? all : all.Where(c => game == Other ? gameOf[c] == null : gameOf[c] == game);
-        return (shown.Take(Limit).ToList(), games, other);
+        var shown = (game == null ? all : all.Where(c => game == Other ? gameOf[c] == null : gameOf[c] == game)).ToList();
+        return (shown.Take(limit).ToList(), games, other, shown.Count);
     }
 
     static (BitmapSource? thumb, double? duration, (int, int)? size) Load(ClipItem item)
@@ -481,6 +498,13 @@ sealed class ClipPane : StackPanel
     readonly Panel thumbs;
     /// The game filter's place, just above the thumbnails (see GameFilterRow).
     readonly Border filterHost = new();
+    /// Sidebar: "Earlier" and "View all", above the list.
+    readonly DockPanel earlierHead = new() { LastChildFill = true, Margin = new Thickness(0, 0, 0, 8) };
+    /// Sidebar: the filter, heading and scrolling list of other clips, for the overlay to put in the room left
+    /// under the player.
+    public FrameworkElement? SidebarEarlier { get; private set; }
+    /// Sidebar's "View all".
+    public Action? OnViewAll;
     /// Renaming the selected clip: its name is a text box until Enter (save) or Esc (cancel).
     bool renaming;
     public bool IsRenaming => renaming;
@@ -539,12 +563,18 @@ sealed class ClipPane : StackPanel
                 Children.Add(thumbs);
                 break;
             case PaneStyle.Sidebar:
-                thumbs.Margin = new Thickness(0, 20, 0, 0);
+            {
                 Children.Add(stageHost);
                 Children.Add(info);
-                Children.Add(filterHost);
-                Children.Add(thumbs);
+                var earlier = new DockPanel { LastChildFill = true };
+                DockPanel.SetDock(filterHost, Dock.Top);
+                DockPanel.SetDock(earlierHead, Dock.Top);
+                earlier.Children.Add(filterHost);
+                earlier.Children.Add(earlierHead);
+                earlier.Children.Add(SidebarScroll(thumbs));
+                SidebarEarlier = earlier;
                 break;
+            }
         }
         ClipLibrary.Changed += OnLibrary;
         // While the pane is on screen, Copy's "Fitting… %" follows along.
@@ -646,7 +676,15 @@ sealed class ClipPane : StackPanel
         if (style == PaneStyle.Classic && view != null) view.ToolTip = Item?.IsVideo == true ? PlayHint : null;
         hint.Visibility = IsBusy ? Visibility.Collapsed : Visibility.Visible;
         thumbs.Visibility = ClipLibrary.Items.Count > 0 && !(style != PaneStyle.Standard && IsBusy) ? Visibility.Visible : Visibility.Collapsed;
+        earlierHead.Visibility = thumbs.Visibility == Visibility.Visible && earlierHead.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    /// Scrolls with the wheel, without a scroll bar taking the rows' width.
+    public static ScrollViewer SidebarScroll(UIElement content) => new()
+    {
+        Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        Focusable = false, PanningMode = PanningMode.VerticalOnly,
+    };
 
     void StandardHeader()
     {
@@ -866,14 +904,15 @@ sealed class ClipPane : StackPanel
 
     /// "All · Roblox · Minecraft · Other": which game's clips the gallery shows. Only there once clips come from
     /// more than one game (or a filter is on). In the horizontal galleries it sits above the thumbnails.
-    FrameworkElement? GameFilterRow()
+    FrameworkElement? GameFilterRow() => FilterRow(p, width, square: style is PaneStyle.Console or PaneStyle.Classic or PaneStyle.Sidebar);
+
+    public static FrameworkElement? FilterRow(PanePalette p, double width, bool square)
     {
         var choices = new List<(string? Value, string Label)> { (null, "All") };
         choices.AddRange(ClipLibrary.Games.Select(g => ((string?)g, g)));
         if (ClipLibrary.HasOther) choices.Add((ClipLibrary.Other, "Other"));
         if (choices.Count <= 2 && ClipLibrary.GameFilter == null) return null;
         var row = new WrapPanel { Margin = new Thickness(0, Theme.S(10), 0, 0) };
-        bool square = style is PaneStyle.Console or PaneStyle.Classic or PaneStyle.Sidebar;
         foreach (var (value, label) in choices)
         {
             bool on = ClipLibrary.GameFilter == value;
@@ -926,11 +965,18 @@ sealed class ClipPane : StackPanel
             }
             case PaneStyle.Sidebar:
             {
-                var others = ClipLibrary.Items.Where(i => i != Item).Take(3).ToList();
+                // As many as there's room for (the list scrolls), and "View all" when the folder has more.
+                earlierHead.Children.Clear();
+                var others = ClipLibrary.Items.Where(i => i != Item).ToList();
                 if (others.Count == 0) break;
-                var title = Plain("Earlier", 12, p.MutedBrush);
-                title.Margin = new Thickness(0, 0, 0, 8);
-                thumbs.Children.Add(title);
+                int shown = others.Count + (Item != null && ClipLibrary.Items.Contains(Item) ? 1 : 0);
+                if (ClipLibrary.Total > shown)
+                {
+                    var all = new TextLink($"View all {ClipLibrary.Total} →", p.MutedBrush, 12, () => OnViewAll?.Invoke(), underline: true);
+                    DockPanel.SetDock(all, Dock.Right);
+                    earlierHead.Children.Add(all);
+                }
+                earlierHead.Children.Add(Plain("Earlier", 12, p.MutedBrush));
                 foreach (var item in others) thumbs.Children.Add(new SidebarClipRow(item, width, p, i => Select(i, play: true)));
                 break;
             }
@@ -998,10 +1044,44 @@ sealed class ConsoleThumb : StackPanel
     }
 }
 
+/// Sidebar's "View all": every clip (of the chosen game), newest first, kept up to date while it's on screen.
+sealed class AllClipsList : StackPanel
+{
+    readonly double width;
+    readonly PanePalette p;
+    readonly string? selected;
+    readonly Action<ClipItem> open;
+    readonly Border filterHost = new();
+    readonly StackPanel rows = new();
+    readonly TextBlock count;
+
+    public AllClipsList(double width, PanePalette p, string? selected, TextBlock count, Action<ClipItem> open)
+    {
+        this.width = width; this.p = p; this.selected = selected; this.count = count; this.open = open;
+        Loaded += (_, _) => { ClipLibrary.Changed -= Fill; ClipLibrary.Changed += Fill; };
+        Unloaded += (_, _) => ClipLibrary.Changed -= Fill;
+        Fill();
+    }
+
+    /// The filter goes above the scrolling part, so it's handed out separately.
+    public FrameworkElement Filter => filterHost;
+
+    void Fill()
+    {
+        filterHost.Child = ClipPane.FilterRow(p, width, square: true);
+        count.Text = ClipLibrary.Total.ToString();
+        rows.Children.Clear();
+        foreach (var item in ClipLibrary.Items)
+            rows.Children.Add(new SidebarClipRow(item, width, p, open,
+                selected: string.Equals(item.FilePath, selected, StringComparison.OrdinalIgnoreCase)));
+        if (rows.Parent == null) Children.Add(rows);
+    }
+}
+
 /// Sidebar's "Earlier" row: thumbnail, name and a short line of details.
 sealed class SidebarClipRow : Border
 {
-    public SidebarClipRow(ClipItem item, double width, PanePalette p, Action<ClipItem> open)
+    public SidebarClipRow(ClipItem item, double width, PanePalette p, Action<ClipItem> open, bool selected = false)
     {
         var picture = new Grid { Width = 84, Height = 52, ClipToBounds = true, Background = p.WashBrush(0.06) };
         if (ClipLibrary.Thumbs.TryGetValue(item.FilePath, out var img))
@@ -1022,11 +1102,12 @@ sealed class SidebarClipRow : Border
         Padding = new Thickness(0, 8, 0, 8);
         BorderThickness = new Thickness(0, 1, 0, 0);
         BorderBrush = p.LineBrush;
-        Background = Brushes.Transparent;
+        Brush rest = selected ? p.WashBrush(0.08) : Brushes.Transparent;
+        Background = rest;
         Cursor = Cursors.Hand;
         ToolTip = Path.GetFileName(item.FilePath);
-        MouseEnter += (_, _) => Background = p.WashBrush(0.04);
-        MouseLeave += (_, _) => Background = Brushes.Transparent;
+        MouseEnter += (_, _) => { if (!selected) Background = p.WashBrush(0.04); };
+        MouseLeave += (_, _) => Background = rest;
         MouseLeftButtonDown += (_, e) => e.Handled = true;
         MouseLeftButtonUp += (_, e) => { e.Handled = true; open(item); };
     }

@@ -28,6 +28,7 @@ static class OverlayController
 
     static void Open(Action<OverlayWindow> then)
     {
+        if (window == null) ClipLibrary.SetShowAll(false, refresh: false); // each opening starts at the player
         ClipLibrary.Refresh();
         if (window != null)
         {
@@ -79,6 +80,10 @@ sealed class OverlayWindow : Window
     ClipPane? pane;
     string? pendingClip;
     SettingsPage? settingsPage;
+    /// Sidebar's "View all" page is open.
+    bool allClips;
+    /// The clip the Sidebar's player had when "View all" opened, to mark in the list.
+    string? lastSidebarClip;
     SettingsContent? settingsContent;
     // Classic layout: the clip pane is shown under the bar after clicking Gallery.
     Action<bool>? setGallery;
@@ -219,6 +224,15 @@ sealed class OverlayWindow : Window
         Build();
     }
 
+    /// Sidebar's "View all" page, or back to the player (with `open` selected).
+    void ShowAllClips(bool on, string? open = null)
+    {
+        if (open != null) pendingClip = open;
+        allClips = on;
+        ClipLibrary.SetShowAll(on);
+        Build();
+    }
+
     public void CloseSettings()
     {
         if (settingsPage == null) return;
@@ -245,6 +259,7 @@ sealed class OverlayWindow : Window
             if (e.OriginalSource is DependencyObject o && FindParent<ComboBox>(o) is { IsDropDownOpen: true }) return;
             if (e.OriginalSource is ComboBoxItem) return;
             e.Handled = true;
+            if (allClips && settingsPage == null) { ShowAllClips(false); return; }
             close();
             return;
         }
@@ -685,6 +700,35 @@ sealed class OverlayWindow : Window
             panel.Children.Add(Scroll(content));
             refresh = fillFoot;
         }
+        else if (allClips)
+        {
+            var head = new DockPanel { Margin = new Thickness(pad, 30, pad, 18) };
+            var x = CloseX();
+            DockPanel.SetDock(x, System.Windows.Controls.Dock.Right);
+            head.Children.Add(x);
+            var titles = new StackPanel();
+            titles.Children.Add(new TextLink("← Back to clips", p.MutedBrush, 13, () => ShowAllClips(false), tip: "Back (Esc)") { Margin = new Thickness(0, 0, 0, 6), HorizontalAlignment = HorizontalAlignment.Left });
+            var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
+            titleRow.Children.Add(Big("All clips"));
+            var count = ClipPane.Plain("", 13, p.MutedBrush, Theme.Mono);
+            count.Margin = new Thickness(10, 0, 0, 5);
+            count.VerticalAlignment = VerticalAlignment.Bottom;
+            titleRow.Children.Add(count);
+            titles.Children.Add(titleRow);
+            head.Children.Add(titles);
+            var list = new AllClipsList(width - pad * 2, p, pane?.Item?.FilePath ?? lastSidebarClip, count, i => ShowAllClips(false, i.FilePath))
+                { Margin = new Thickness(pad, 0, pad, 20) };
+            var filter = list.Filter;
+            filter.Margin = new Thickness(pad, -10, pad, 12);
+            var scroller = Line(new Thickness(0, 1, 0, 0));
+            scroller.Child = ClipPane.SidebarScroll(list);
+            Put(panel, head, System.Windows.Controls.Dock.Top);
+            Put(panel, filter, System.Windows.Controls.Dock.Top);
+            Put(panel, Footer(new TextLink(Theme.FolderLabel, p.MutedBrush, 13, () => { close(); c.OpenClipsFolder(); }),
+                               new TextLink(Theme.SettingsLabel, p.MutedBrush, 13, () => OpenSettings(SettingsPage.Video))), System.Windows.Controls.Dock.Bottom);
+            panel.Children.Add(scroller);
+            refresh = fillFoot;
+        }
         else
         {
             var head = new DockPanel { Margin = new Thickness(pad, 30, pad, 18) };
@@ -720,13 +764,17 @@ sealed class OverlayWindow : Window
 
             pane = MakePane(fixedWidth: width - pad * 2, showsClose: true, style: PaneStyle.Sidebar, palette: p);
             pane.Margin = new Thickness(pad, 22, pad, 0);
+            pane.OnViewAll = () => { lastSidebarClip = pane?.Item?.FilePath; ShowAllClips(true); };
 
             Put(panel, head, System.Windows.Controls.Dock.Top);
             Put(panel, actionsBox, System.Windows.Controls.Dock.Top);
             Put(panel, Footer(new TextLink(Theme.FolderLabel, p.MutedBrush, 13, () => { close(); c.OpenClipsFolder(); }),
                                new TextLink(Theme.SettingsLabel, p.MutedBrush, 13, () => OpenSettings(SettingsPage.Video))), System.Windows.Controls.Dock.Bottom);
             Put(panel, pane, System.Windows.Controls.Dock.Top);
-            panel.Children.Add(new Border());
+            // The other clips take the room left, and scroll.
+            var earlier = pane.SidebarEarlier!;
+            earlier.Margin = new Thickness(pad, 20, pad, 0);
+            panel.Children.Add(earlier);
 
             refresh = st =>
             {

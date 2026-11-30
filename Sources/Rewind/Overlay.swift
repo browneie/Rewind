@@ -74,6 +74,7 @@ final class OverlayController {
                 return e
             }
             if preview.isTrimming { return e } // the trim bar handles Return (Trim) and Esc (Cancel)
+            if e.keyCode == 53, ClipLibrary.shared.showAll { withAnimation(.easeOut(duration: 0.15)) { ClipLibrary.shared.showAll = false }; return nil }
             if e.keyCode == 53 { self?.hide(); return nil } // Esc
             if preview.item?.isVideo == true, e.modifierFlags.intersection([.command, .control, .option]).isEmpty {
                 switch e.keyCode {

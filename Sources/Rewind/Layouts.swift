@@ -366,9 +366,10 @@ struct SidebarLayout: View {
                 .frame(width: width)
                 .clipped()
                 .frame(maxHeight: .infinity)
-                .background(p.bg)
+                // The shadow is the panel's own: on the whole view it would also fall behind everything in a scroll
+                // view (the Earlier and View all thumbnails).
+                .background(Rectangle().fill(p.bg).shadow(color: .black.opacity(0.35), radius: 30))
                 .overlay(alignment: .leading) { Rectangle().fill(p.line).frame(width: 1) }
-                .shadow(color: .black.opacity(0.35), radius: 30)
                 .environment(\.colorScheme, scheme)
                 .foregroundStyle(p.text)
                 .offset(x: state.open ? 0 : width + 40)
@@ -376,10 +377,11 @@ struct SidebarLayout: View {
         .ignoresSafeArea()
         .onAppear(perform: preview.selectNewestIfNeeded)
         .onChange(of: lib.items) { preview.selectNewestIfNeeded() }
+        .onDisappear { lib.showAll = false }
     }
 
     @ViewBuilder private func panel(_ p: Palette) -> some View {
-        if let page = state.settings { settingsPanel(p, page) } else { clipsPanel(p) }
+        if let page = state.settings { settingsPanel(p, page) } else if lib.showAll { allClipsPanel(p) } else { clipsPanel(p) }
     }
 
     private func clipsPanel(_ p: Palette) -> some View {
@@ -417,7 +419,6 @@ struct SidebarLayout: View {
             .padding(.horizontal, pad).padding(.top, 22)
 
             earlier(p, selected: item)
-            Spacer(minLength: 0)
             footer(p)
         }
     }
@@ -531,16 +532,65 @@ struct SidebarLayout: View {
         return min(max(w / aspect, w * 9 / 21), w * 3 / 4)
     }
 
+    /// The other recent clips, as many as there's room for (it scrolls), and "View all" when there are more.
     private func earlier(_ p: Palette, selected: ClipItem?) -> some View {
-        let others = lib.items.filter { $0 != selected }.prefix(3)
+        let others = lib.items.filter { $0 != selected }
+        let shown = others.count + (selected == nil ? 0 : 1)
         return VStack(alignment: .leading, spacing: 0) {
             GameFilter().environment(\.squareChrome, true).padding(.bottom, 12)
             if !others.isEmpty {
-                Text("Earlier").font(.system(size: 12)).foregroundStyle(p.muted).padding(.bottom, 8)
-                ForEach(Array(others)) { SidebarClipRow(item: $0, p: p) }
+                HStack {
+                    Text("Earlier").font(.system(size: 12)).foregroundStyle(p.muted)
+                    Spacer()
+                    if lib.total > shown {
+                        TextButton(title: "View all \(lib.total) →", color: p.muted, underline: true) { showAll(true) }
+                            .font(.system(size: 12))
+                    }
+                }
+                .padding(.bottom, 8)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(others) { SidebarClipRow(item: $0, p: p) }
+                    }
+                }
+                .scrollIndicators(.never)
             }
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, pad).padding(.top, 20)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func showAll(_ on: Bool) { withAnimation(.easeOut(duration: 0.15)) { lib.showAll = on } }
+
+    /// Every clip (of the chosen game), newest first. Opening one goes back to the player with it.
+    private func allClipsPanel(_ p: Palette) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextButton(title: "← Back to clips", color: p.muted) { showAll(false) }.font(.system(size: 13)).help("Back (Esc)")
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text("All clips").font(.system(size: 30, weight: .bold)).tracking(-0.6)
+                        Text("\(lib.total)").font(.system(size: 13, design: .monospaced)).foregroundStyle(p.muted)
+                    }
+                }
+                Spacer()
+                Button(action: close) { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.muted) }
+                    .buttonStyle(.plain).help("Close").padding(.top, 8)
+            }
+            .padding(.horizontal, pad).padding(.top, 30).padding(.bottom, 18)
+            GameFilter().environment(\.squareChrome, true).padding(.horizontal, pad).padding(.bottom, 12)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(lib.items) { item in
+                        SidebarClipRow(item: item, p: p, selected: item == preview.item) { showAll(false) }
+                    }
+                }
+                .padding(.horizontal, pad).padding(.bottom, 20)
+            }
+            .overlay(alignment: .top) { Rectangle().fill(p.line).frame(height: 1) }
+            footer(p)
+        }
     }
 
     /// "2048×1280 · 60 fps · HEVC": the bitrate is left out so it fits.
@@ -608,6 +658,9 @@ private struct SidebarAction: View {
 private struct SidebarClipRow: View {
     let item: ClipItem
     let p: SidebarLayout.Palette
+    var selected = false
+    /// After the clip is opened (View all goes back to the player).
+    var opened: () -> Void = {}
     @ObservedObject private var lib = ClipLibrary.shared
     @State private var hover = false
 
@@ -624,7 +677,7 @@ private struct SidebarClipRow: View {
     }
 
     var body: some View {
-        Button { ClipPreview.shared.open(item) } label: {
+        Button { ClipPreview.shared.open(item); opened() } label: {
             HStack(spacing: 14) {
                 ZStack {
                     p.wash.opacity(0.06)
@@ -641,7 +694,7 @@ private struct SidebarClipRow: View {
                 Spacer(minLength: 0)
             }
             .padding(.vertical, 8)
-            .background(p.wash.opacity(hover ? 0.04 : 0))
+            .background(p.wash.opacity(selected ? 0.08 : hover ? 0.04 : 0))
             .overlay(alignment: .top) { Rectangle().fill(p.rowLine).frame(height: 1) }
             .contentShape(Rectangle())
         }
