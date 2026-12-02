@@ -578,8 +578,12 @@ sealed class ClipPane : StackPanel
         }
         ClipLibrary.Changed += OnLibrary;
         // While the pane is on screen, Copy's "Fitting… %" follows along.
-        Loaded += (_, _) => { ClipSharer.Changed -= RefreshChrome; ClipSharer.Changed += RefreshChrome; };
-        Unloaded += (_, _) => ClipSharer.Changed -= RefreshChrome;
+        Loaded += (_, _) =>
+        {
+            ClipSharer.Changed -= RefreshChrome; ClipSharer.Changed += RefreshChrome;
+            MP3Saver.Changed -= RefreshChrome; MP3Saver.Changed += RefreshChrome;
+        };
+        Unloaded += (_, _) => { ClipSharer.Changed -= RefreshChrome; MP3Saver.Changed -= RefreshChrome; };
         OnLibrary();
     }
 
@@ -702,6 +706,10 @@ sealed class ClipPane : StackPanel
             actions.Children.Add(new Chip(ClipSharer.IsBusy(item.FilePath) ? $"{(int)(ClipSharer.Progress * 100)}%" : null, Sym.Copy,
                     () => ClipSharer.Copy(item.FilePath))
                 { ToolTip = "Copy to paste into Discord or anywhere", Margin = new Thickness(Theme.S(8), 0, 0, 0) });
+            if (item.IsVideo)
+                actions.Children.Add(new Chip(MP3Saver.IsBusy(item.FilePath) ? $"{(int)(MP3Saver.Progress * 100)}%" : null, Sym.Music,
+                        () => MP3Saver.Save(item.FilePath))
+                    { ToolTip = "Save as MP3: the clip's sound, next to it", Margin = new Thickness(Theme.S(8), 0, 0, 0) });
             actions.Children.Add(new Chip(null, Sym.Rename, BeginRename) { ToolTip = "Rename", Margin = new Thickness(Theme.S(8), 0, 0, 0) });
             actions.Children.Add(new Chip(null, Sym.Folder, () => { var path = item.FilePath; close(); Controller.Reveal(path); })
                 { ToolTip = "Show in Explorer", Margin = new Thickness(Theme.S(8), 0, 0, 0) });
@@ -795,6 +803,9 @@ sealed class ClipPane : StackPanel
         }
         list.Add(new TextLink(ClipSharer.ButtonTitle(item.FilePath), brush, 13, () => ClipSharer.Copy(item.FilePath), underline,
             "Copy to paste into Discord or anywhere"));
+        if (item.IsVideo)
+            list.Add(new TextLink(MP3Saver.ButtonTitle(item.FilePath), brush, 13, () => MP3Saver.Save(item.FilePath), underline,
+                "Save the clip's sound as an MP3, next to it"));
         list.Add(new TextLink("Rename", brush, 13, BeginRename, underline) { IsEnabled = !IsBusy });
         list.Add(new TextLink("Show in Explorer", brush, 13, () => { var path = item.FilePath; close(); Controller.Reveal(path); }, underline));
         var del = new TextLink("Delete", brush, 13, () => Delete(item), underline, "Move to the Recycle Bin");
@@ -854,6 +865,9 @@ sealed class ClipPane : StackPanel
             }
             right.Children.Add(Square(ClipSharer.IsBusy(item.FilePath) ? $"{(int)(ClipSharer.Progress * 100)}%" : null, Sym.Copy,
                 () => ClipSharer.Copy(item.FilePath), "Copy to paste into Discord or anywhere"));
+            if (item.IsVideo)
+                right.Children.Add(Square(MP3Saver.IsBusy(item.FilePath) ? $"{(int)(MP3Saver.Progress * 100)}%" : null, Sym.Music,
+                    () => MP3Saver.Save(item.FilePath), "Save as MP3: the clip's sound, next to it"));
             right.Children.Add(Square(null, Sym.Rename, BeginRename, "Rename"));
             right.Children.Add(Square(null, Sym.Folder, () => { var path = item.FilePath; close(); Controller.Reveal(path); }, "Show in Explorer"));
             var del = Square(null, Sym.Trash, () => Delete(item), "Move to the Recycle Bin");

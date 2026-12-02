@@ -15,8 +15,111 @@ static class SelfTest
         ok &= TestCleanup(dir);
         ok &= TestGames(dir);
         ok &= TestRename(dir);
+        ok &= TestMp3(dir);
         Console.WriteLine(ok ? "selftest passed" : "selftest FAILED");
         return ok ? 0 : 1;
+    }
+
+    /// The MP3 encoder: a tone and a warbling, swelling one (closer to a voice) decode, with Windows' own MP3
+    /// decoder, to what went in, in stereo at 48 kHz and in mono at 44.1 kHz.
+    static bool TestMp3(string dir)
+    {
+        bool ok = true;
+        foreach (var (rate, channels) in new[] { (48_000, 2), (44_100, 1) })
+        {
+            int frames = rate * 3;
+            var pcm = new float[frames * channels];
+            for (int i = 0; i < frames; i++)
+            {
+                double t = (double)i / rate;
+                double a = 0.4 * Math.Sin(2 * Math.PI * 1000 * t);
+                double b = 0.3 * Math.Sin(2 * Math.PI * (300 + 80 * Math.Sin(2 * Math.PI * 3 * t)) * t) * (0.5 + 0.5 * Math.Sin(2 * Math.PI * 2 * t));
+                if (channels == 2) { pcm[2 * i] = (float)a; pcm[2 * i + 1] = (float)b; } else pcm[i] = (float)(a + b);
+            }
+            var enc = new MP3Encoder(rate, channels);
+            var path = Path.Combine(dir, $"selftest-{rate}-{channels}.mp3");
+            using (var f = File.Create(path))
+            {
+                var d = enc.Encode(pcm);
+                f.Write(d, 0, d.Length);
+                d = enc.Finish();
+                f.Write(d, 0, d.Length);
+            }
+            try
+            {
+                var (decoded, outRate, outChannels) = DecodeFloat(path);
+                // Find the decoder's delay, then compare.
+                int best = 0; double bestCorr = double.MinValue;
+                for (int delay = 0; delay < 2400; delay++)
+                {
+                    double corr = 0;
+                    for (int i = 0; i < rate / 2 && (i + delay) * channels < decoded.Length; i++) corr += pcm[i * channels] * decoded[(i + delay) * channels];
+                    if (corr > bestCorr) { bestCorr = corr; best = delay; }
+                }
+                double signal = 0, noise = 0;
+                int n = Math.Min(frames - 1152, decoded.Length / channels - best);
+                for (int i = 0; i < n * channels; i++)
+                {
+                    double x = pcm[i], y = decoded[i + best * channels];
+                    signal += x * x; noise += (x - y) * (x - y);
+                }
+                double snr = 10 * Math.Log10(signal / Math.Max(noise, 1e-20));
+                Console.WriteLine($"mp3 {rate} Hz × {channels}: decodes to {outRate} Hz × {outChannels}, delay {best}, SNR {snr:F1} dB");
+                if (outRate != rate || outChannels != channels || snr < 30) { Console.WriteLine("FAIL mp3 quality"); ok = false; }
+            }
+            catch (Exception e) { Console.WriteLine($"FAIL mp3 {rate} Hz × {channels}: Windows can't decode it: {e.Message}"); ok = false; }
+            File.Delete(path);
+        }
+        return ok;
+    }
+
+    /// Save as MP3 turns a clip's sound into an MP3 of the same length, next to it.
+    static bool TestSaveMp3(string clip, double seconds)
+    {
+        try
+        {
+            var mp3 = MP3Saver.Write(clip);
+            var (decoded, rate, channels) = DecodeFloat(mp3);
+            double length = decoded.Length / (double)channels / rate;
+            Console.WriteLine($"save as mp3 → {Path.GetFileName(mp3)}, {length:F2} s");
+            File.Delete(mp3);
+            if (Path.GetExtension(mp3) != ".mp3" || length < seconds - 0.6) { Console.WriteLine("FAIL save as mp3 length"); return false; }
+            return true;
+        }
+        catch (Exception e) { Console.WriteLine("FAIL save as mp3: " + e.Message); return false; }
+    }
+
+    static (float[] Samples, int Rate, int Channels) DecodeFloat(string path)
+    {
+        using var reader = MediaFactory.MFCreateSourceReaderFromURL(path, null);
+        using (var t = MediaFactory.MFCreateMediaType())
+        {
+            t.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Audio);
+            t.Set(MediaTypeAttributeKeys.Subtype, AudioFormatGuids.Float);
+            reader.SetCurrentMediaType(unchecked((int)0xFFFFFFFD), t); // the first audio stream
+        }
+        int rate = 0, channels = 0;
+        using (var cur = reader.GetCurrentMediaType(unchecked((int)0xFFFFFFFD)))
+        {
+            cur.GetUInt32(MediaTypeAttributeKeys.AudioSamplesPerSecond, out uint r);
+            cur.GetUInt32(MediaTypeAttributeKeys.AudioNumChannels, out uint c);
+            rate = (int)r; channels = (int)c;
+        }
+        var all = new List<float>();
+        while (true)
+        {
+            using var s = reader.ReadSample(unchecked((int)0xFFFFFFFD), 0, out _, out var flags, out _);
+            if (s != null)
+            {
+                using var mb = s.ConvertToContiguousBuffer();
+                mb.Lock(out var p, out _, out int len);
+                unsafe { all.AddRange(new ReadOnlySpan<float>((void*)p, len / 4).ToArray()); }
+                mb.Unlock();
+            }
+            if (((int)flags & 2) != 0) break;
+            if (((int)flags & 1) != 0) throw new RewindException("read error");
+        }
+        return (all.ToArray(), rate, channels);
     }
 
     static bool RunCodec(string dir, VideoCodec codec, int w, int h, int fps, int seconds, bool full)
@@ -139,6 +242,7 @@ static class SelfTest
             ok &= TestConvert(recSep, audioTracks: 2);
             ok &= TestShare(recSep, audioTracks: 2);
             ok &= TestShrink(recMix);
+            ok &= TestSaveMp3(recSep, seconds);
         }
         return ok;
     }

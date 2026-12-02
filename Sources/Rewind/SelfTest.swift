@@ -109,7 +109,66 @@ enum SelfTest {
         if !testCleanup(dir: dir) { failed = true }
         if !testGames(dir: dir) { failed = true }
         if !testRename(dir: dir) { failed = true }
+        if !testMP3(recURL, dir: dir) { failed = true }
         return failed ? 1 : 0
+    }
+
+    /// The MP3 encoder: a tone and speech-like sound decode (with Apple's decoder) to what went in, in stereo at
+    /// 48 kHz and in mono at 44.1 kHz; and Save as MP3 turns the recording's sound into an MP3 of the same length.
+    private static func testMP3(_ source: URL, dir: URL) -> Bool {
+        var ok = true
+        for (rate, channels) in [(48_000, 2), (44_100, 1)] {
+            let frames = rate * 3
+            var pcm = [Float](repeating: 0, count: frames * channels)
+            for i in 0..<frames {
+                let t = Double(i) / Double(rate)
+                // A tone, and a warbling one with an envelope (closer to a voice).
+                let a = 0.4 * sin(2 * .pi * 1000 * t)
+                let b = 0.3 * sin(2 * .pi * (300 + 80 * sin(2 * .pi * 3 * t)) * t) * (0.5 + 0.5 * sin(2 * .pi * 2 * t))
+                if channels == 2 { pcm[2 * i] = Float(a); pcm[2 * i + 1] = Float(b) } else { pcm[i] = Float(a + b) }
+            }
+            let enc = MP3Encoder(sampleRate: rate, channels: channels)
+            var data = pcm.withUnsafeBufferPointer { enc.encode($0.baseAddress!, frames: frames) }
+            data.append(enc.finish())
+            let url = dir.appendingPathComponent("selftest-\(rate)-\(channels).mp3")
+            try? data.write(to: url)
+            guard let file = try? AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: true),
+                  let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+                  (try? file.read(into: buf)) != nil, let out = buf.floatChannelData?[0] else {
+                print("FAIL mp3 \(rate) Hz × \(channels): Apple's decoder can't read it"); ok = false; continue
+            }
+            // Apple's decoder takes off its own delay, leaving the filterbank's 528 samples.
+            let delay = 528, n = frames - delay - 1152
+            var signal = 0.0, noise = 0.0
+            for i in 0..<n * channels {
+                let x = Double(pcm[i]), y = Double(out[i + delay * channels])
+                signal += x * x; noise += (x - y) * (x - y)
+            }
+            let snr = 10 * log10(signal / max(noise, 1e-20))
+            let decodedRate = Int(file.processingFormat.sampleRate), decodedChannels = Int(file.processingFormat.channelCount)
+            print("mp3 \(rate) Hz × \(channels): \(data.count) bytes, decodes to \(decodedRate) Hz × \(decodedChannels), SNR \(String(format: "%.1f", snr)) dB")
+            if decodedRate != rate || decodedChannels != channels || snr < 30 { print("FAIL mp3 quality"); ok = false }
+            try? FileManager.default.removeItem(at: url)
+        }
+        let sem = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var result: Result<URL, Error> = .failure(RewindError("didn't run"))
+        Task { do { result = .success(try await MP3Saver.write(source)) } catch { result = .failure(error) }; sem.signal() }
+        sem.wait()
+        switch result {
+        case .failure(let e): print("FAIL save as mp3: \(e)"); ok = false
+        case .success(let mp3):
+            let clip = AVURLAsset(url: source)
+            let sem2 = DispatchSemaphore(value: 0)
+            nonisolated(unsafe) var clipSeconds = 0.0
+            Task { clipSeconds = (try? await clip.load(.duration).seconds) ?? 0; sem2.signal() }
+            sem2.wait()
+            let file = try? AVAudioFile(forReading: mp3)
+            let seconds = file.map { Double($0.length) / $0.processingFormat.sampleRate } ?? 0
+            print("save as mp3 → \(mp3.lastPathComponent), \(String(format: "%.2f", seconds)) s (clip \(String(format: "%.2f", clipSeconds)) s)")
+            if mp3.pathExtension != "mp3" || abs(seconds - clipSeconds) > 0.2 { print("FAIL save as mp3 length"); ok = false }
+            try? FileManager.default.removeItem(at: mp3)
+        }
+        return ok
     }
 
     /// Re-encoding the recording to H.264 and HEVC at low, middle and top quality: every file intact and

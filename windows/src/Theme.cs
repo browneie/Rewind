@@ -116,7 +116,7 @@ static class Theme
 }
 
 enum Sym { Replay, ReplayOff, Record, RecordFill, Stop, Camera, Folder, Gear, Close, Check, Error, Warning, Hourglass, Lock, Keyboard, Display, App, Mic,
-           Trash, Play, Pause, Back, Scissors, Eye, Gamepad, StepBack, StepForward, Film, MicOff, Download, Sync, Copy, Volume, Mute, Rename,
+           Trash, Play, Pause, Back, Scissors, Eye, Gamepad, StepBack, StepForward, Film, MicOff, Download, Sync, Copy, Volume, Mute, Rename, Music,
            // The rewind arrow with the replay length inside it ("30", "2m").
            ReplayLength }
 
@@ -154,6 +154,7 @@ static class Icons
         Sym.Rename => "\uE8AC",
         Sym.Volume => "\uE767",
         Sym.Mute => "\uE74F",
+        Sym.Music => "\uE8D6",
         _ => null,
     };
 

@@ -525,6 +525,7 @@ struct ClipPane: View {
     var reservedHeight: CGFloat = 0
     var showsClose = true
     @ObservedObject private var sharer = ClipSharer.shared
+    @ObservedObject private var mp3 = MP3Saver.shared
     @ObservedObject private var lib = ClipLibrary.shared
     @ObservedObject private var preview = ClipPreview.shared
     @ObservedObject private var settings = Settings.shared
@@ -564,6 +565,10 @@ struct ClipPane: View {
                     }
                     Chip(title: sharer.busy == item.url ? "\(Int(sharer.progress * 100))%" : nil, icon: "doc.on.clipboard") { sharer.copy(item.url) }
                         .help("Copy to paste into Discord or anywhere")
+                    if item.isVideo {
+                        Chip(title: mp3.busy == item.url ? "\(Int(mp3.progress * 100))%" : nil, icon: "music.note") { mp3.save(item.url) }
+                            .help("Save as MP3: the clip's sound, next to it")
+                    }
                     Chip(title: nil, icon: "pencil") { preview.beginRename() }.help("Rename")
                     Chip(title: nil, icon: "folder") { let url = item.url; close(); reveal(url) }.help("Show in Finder")
                     Chip(title: nil, icon: "trash") { preview.close(); lib.trash(item) }.help("Move to Trash")

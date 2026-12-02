@@ -74,6 +74,7 @@ struct ConsoleLayout: View {
     @ObservedObject private var preview = ClipPreview.shared
     @ObservedObject private var state = OverlayState.shared
     @ObservedObject private var sharer = ClipSharer.shared
+    @ObservedObject private var mp3 = MP3Saver.shared
 
     static let bg = Color(hex: 0x0F100F), line = Color(hex: 0x2A2B29), faint = Color(hex: 0x1F201E)
     static let dim = Color(hex: 0x7D7E79), soft = Color(hex: 0xB5B6B1)
@@ -168,6 +169,10 @@ struct ConsoleLayout: View {
                                 .disabled(busy).opacity(busy ? 0.4 : 1)
                         }
                         TextButton(title: sharer.buttonTitle(for: item.url), color: Self.soft) { sharer.copy(item.url) }
+                        if item.isVideo {
+                            TextButton(title: mp3.buttonTitle(for: item.url), color: Self.soft) { mp3.save(item.url) }
+                                .help("Save the clip's sound as an MP3, next to it")
+                        }
                         TextButton(title: "Rename", color: Self.soft) { preview.beginRename() }
                         TextButton(title: "Show in Finder", color: Self.soft) { let url = item.url; close(); reveal(url) }
                         TextButton(title: "Delete", color: Self.soft) { preview.close(); lib.trash(item) }
@@ -340,6 +345,7 @@ struct SidebarLayout: View {
     @ObservedObject private var preview = ClipPreview.shared
     @ObservedObject private var state = OverlayState.shared
     @ObservedObject private var sharer = ClipSharer.shared
+    @ObservedObject private var mp3 = MP3Saver.shared
 
     fileprivate struct Palette {
         let bg, text, muted, line, rowLine, wash: Color
@@ -409,6 +415,10 @@ struct SidebarLayout: View {
                                 .disabled(preview.isSavingTrim)
                         }
                         TextButton(title: sharer.buttonTitle(for: item.url), color: p.muted, underline: true) { sharer.copy(item.url) }
+                        if item.isVideo {
+                            TextButton(title: mp3.buttonTitle(for: item.url), color: p.muted, underline: true) { mp3.save(item.url) }
+                                .help("Save the clip's sound as an MP3, next to it")
+                        }
                         TextButton(title: "Rename", color: p.muted, underline: true) { preview.beginRename() }
                         TextButton(title: "Show in Finder", color: p.muted, underline: true) { let url = item.url; close(); reveal(url) }
                         TextButton(title: "Delete", color: p.muted, underline: true) { preview.close(); lib.trash(item) }
