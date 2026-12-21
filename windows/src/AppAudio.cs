@@ -309,30 +309,43 @@ static class ClipAudio
 
     /// The tracks to save: null keeps the clip's sound as it is (every track), empty saves no sound,
     /// several are mixed into one.
-    public static int[]? Choose(List<ClipSound> sources, ICollection<int> on)
+    public static int[]? Choose(List<ClipSound> sources, ICollection<int> on, IReadOnlyDictionary<int, int>? volumes = null)
     {
-        if (sources.All(s => s.On == on.Contains(s.Track))) return null;
+        if (sources.All(s => s.On == on.Contains(s.Track) && (!s.On || Percent(volumes, s.Track) == 100))) return null;
         return sources.Where(s => on.Contains(s.Track)).Select(s => s.Track).ToArray();
     }
 
     /// The sound tracks a saved part gets: `choice` as from Choose, mixed if it names several tracks.
-    /// `until`: seconds of the clip (as shown) that are needed.
-    public static List<Mp4Reader.Track> Pick(string path, Mp4Reader r, int[]? choice, double until)
+    /// `until`: seconds of the clip (as shown) that are needed. `volumes`: percent per track, 100 when missing.
+    public static List<Mp4Reader.Track> Pick(string path, Mp4Reader r, int[]? choice, double until, IReadOnlyDictionary<int, int>? volumes = null)
     {
         var tracks = r.AudioTracks.ToList();
         if (choice == null) return tracks;
         var chosen = choice.Where(i => i >= 0 && i < tracks.Count).Select(i => tracks[i]).ToList();
-        return chosen.Count <= 1 ? chosen : new List<Mp4Reader.Track> { Mix(path, chosen, until) };
+        var gains = choice.Where(i => i >= 0 && i < tracks.Count).Select(i => Percent(volumes, i) / 100f).ToArray();
+        return chosen.Count == 0 || (chosen.Count == 1 && gains[0] == 1) ? chosen
+            : new List<Mp4Reader.Track> { Mix(path, chosen, gains, until) };
+    }
+
+    static int Percent(IReadOnlyDictionary<int, int>? volumes, int track) =>
+        volumes != null && volumes.TryGetValue(track, out int v) ? v : 100;
+
+    /// Keeps boosted sound under full scale: untouched up to 0.9, then eased towards 1 instead of clipping.
+    /// shortcut: a per-sample curve, so a heavy boost sounds saturated; a look-ahead limiter if that bothers anyone.
+    public static float SoftLimit(float x)
+    {
+        float a = Math.Abs(x);
+        return a <= 0.9f ? x : MathF.CopySign(0.9f + 0.1f * MathF.Tanh((a - 0.9f) / 0.1f), x);
     }
 
     /// Decodes the tracks, adds them up and encodes the result: one track that starts at the clip's start.
-    static Mp4Reader.Track Mix(string path, List<Mp4Reader.Track> parts, double until)
+    static Mp4Reader.Track Mix(string path, List<Mp4Reader.Track> parts, float[] gains, double until)
     {
         int frames = (int)Math.Ceiling((until + 0.25) * Audio.Rate);
         var mix = new float[frames * Audio.Channels];
         int shift = RoundTripDelay.Value;
         using (var src = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            foreach (var a in parts)
+            foreach (var (a, gain) in parts.Zip(gains))
             {
                 if (a.Count == 0 || a.AudioConfig == null) continue;
                 using var dec = new AacDecoder(a.AudioConfig, a.SampleRate > 0 ? a.SampleRate : Audio.Rate, a.Channels > 0 ? a.Channels : Audio.Channels);
@@ -343,7 +356,7 @@ static class ClipAudio
                     for (int i = 0; i < pcm.Length; i++)
                     {
                         long k = at * Audio.Channels + i;
-                        if (k >= 0 && k < mix.Length) mix[k] += pcm[i];
+                        if (k >= 0 && k < mix.Length) mix[k] += pcm[i] * gain;
                     }
                     at += pcm.Length / Audio.Channels;
                 }
@@ -356,6 +369,9 @@ static class ClipAudio
                 }
                 dec.Finish(Add);
             }
+
+        if (gains.Any(g => g != 1))
+            for (int i = 0; i < mix.Length; i++) mix[i] = SoftLimit(mix[i]);
 
         var packets = new List<byte[]>();
         using (var enc = new AacEncoder())

@@ -93,8 +93,8 @@ enum SoundTracks {
 
     /// The tracks to save: nil keeps the clip's sound as it is (every track), empty saves no sound,
     /// several are mixed into one.
-    static func choose(_ sources: [ClipSound], on: Set<Int>) -> [Int]? {
-        if sources.allSatisfy({ $0.on == on.contains($0.track) }) { return nil }
+    static func choose(_ sources: [ClipSound], on: Set<Int>, volumes: [Int: Int] = [:]) -> [Int]? {
+        if sources.allSatisfy({ $0.on == on.contains($0.track) && (!$0.on || volumes[$0.track, default: 100] == 100) }) { return nil }
         return sources.filter { on.contains($0.track) }.map(\.track)
     }
 
@@ -107,6 +107,26 @@ enum SoundTracks {
             let picked = choice.compactMap { names.indices.contains($0) && !names[$0].isEmpty ? names[$0] : nil }
             return [(choice, picked.joined(separator: " + "))]
         }
+    }
+
+    // MARK: Volume
+
+    /// Keeps boosted sound under full scale: untouched up to 0.9, then eased towards 1 instead of clipping.
+    /// shortcut: a per-sample curve, so a heavy boost sounds saturated; a look-ahead limiter if that bothers anyone.
+    static func softLimit(_ x: Float) -> Float {
+        let a = abs(x)
+        return a <= 0.9 ? x : copysign(0.9 + 0.1 * tanh((a - 0.9) / 0.1), x)
+    }
+
+    private static func softLimited(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
+        guard let copy = sample.deepCopyAudio() else { return nil }
+        try? copy.withAudioBufferList { list, _ in
+            for buffer in list {
+                let values = UnsafeMutableBufferPointer<Float>(buffer)
+                for i in values.indices { values[i] = softLimit(values[i]) }
+            }
+        }
+        return copy
     }
 
     // MARK: Rewriting
@@ -124,8 +144,9 @@ enum SoundTracks {
 
     /// Writes `source`'s video (copied as-is) and the audio tracks in `plan` to `dest` (which may be `source`).
     /// Each entry lists source audio track indexes: one is copied as it is, several are mixed and encoded to AAC.
+    /// `volumes`: percent per source track (100 when missing); any other value re-encodes that entry.
     /// Tracks get their names, and only the first plays by default.
-    static func rewrite(_ source: URL, to dest: URL, plan: [(sources: [Int], name: String)]) async throws {
+    static func rewrite(_ source: URL, to dest: URL, plan: [(sources: [Int], name: String)], volumes: [Int: Int] = [:]) async throws {
         let asset = AVURLAsset(url: source)
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         let videoTracks = try await asset.loadTracks(withMediaType: .video)
@@ -160,10 +181,12 @@ enum SoundTracks {
             AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false,
         ]
         var audioInputs: [AVAssetWriterInput] = []
+        var limited: Set<ObjectIdentifier> = []
         for entry in plan {
             let out: AVAssetReaderOutput
             let input: AVAssetWriterInput
-            if entry.sources.count == 1 {
+            let changed = entry.sources.contains { volumes[$0, default: 100] != 100 }
+            if entry.sources.count == 1, !changed {
                 let track = audioTracks[entry.sources[0]]
                 let o = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
                 o.alwaysCopiesSampleData = false
@@ -173,6 +196,16 @@ enum SoundTracks {
             } else {
                 let o = AVAssetReaderAudioMixOutput(audioTracks: entry.sources.map { audioTracks[$0] }, audioSettings: pcm)
                 o.alwaysCopiesSampleData = false
+                if changed {
+                    let mix = AVMutableAudioMix()
+                    mix.inputParameters = entry.sources.map { i in
+                        let p = AVMutableAudioMixInputParameters(track: audioTracks[i])
+                        p.setVolume(Float(volumes[i, default: 100]) / 100, at: .zero)
+                        return p
+                    }
+                    o.audioMix = mix
+                    limited.insert(ObjectIdentifier(o))
+                }
                 out = o
                 input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
                     AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
@@ -204,13 +237,15 @@ enum SoundTracks {
                 let (output, input) = job
                 var pending = firsts[i]
                 firsts[i] = nil
+                let limit = limited.contains(ObjectIdentifier(output))
                 var finished = false
                 group.enter()
                 input.requestMediaDataWhenReady(on: DispatchQueue(label: "rewind.sound.\(i)")) {
                     guard !finished else { return }
                     while input.isReadyForMoreMediaData {
-                        let sample = pending ?? output.copyNextSampleBuffer()
+                        var sample = pending ?? output.copyNextSampleBuffer()
                         pending = nil
+                        if limit, let s = sample { sample = softLimited(s) }
                         guard let sample, writer.status == .writing, input.append(sample) else {
                             finished = true
                             input.markAsFinished()

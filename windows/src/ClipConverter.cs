@@ -44,8 +44,8 @@ static class ClipConverter
         ClipTrimmer.OutputPath(source, (whole ? format.Label() : $"trimmed, {format.Label()}") + (sound ? "" : ", no sound"));
 
     public static Task<double> ConvertAsync(string source, double start, double end, ExportFormat format, int quality, string dest,
-                                            Action<double> progress, int[]? audio = null) =>
-        Task.Run(() => Convert(source, start, end, format, quality, dest, progress, audio: audio));
+                                            Action<double> progress, int[]? audio = null, IReadOnlyDictionary<int, int>? volumes = null) =>
+        Task.Run(() => Convert(source, start, end, format, quality, dest, progress, audio: audio, volumes: volumes));
 
     /// `start` and `end` are in seconds of the clip as it's shown (edit lists applied). Returns the new length.
     /// At 100 ("original") a clip already in `format` is cut without re-encoding, exactly like Trim.
@@ -53,7 +53,8 @@ static class ClipConverter
     /// (for fitting a size limit, see ClipSharer).
     /// `audio`: which sound tracks to keep, as from ClipAudio.Choose (null keeps them all).
     public static double Convert(string source, double start, double end, ExportFormat format, int quality, string dest,
-                                 Action<double> progress, int? bitrate = null, int[]? audio = null)
+                                 Action<double> progress, int? bitrate = null, int[]? audio = null,
+                                 IReadOnlyDictionary<int, int>? volumes = null)
     {
         var codec = format.Codec() ?? throw new RewindException("Nothing to convert to.");
         var r = Mp4Reader.Open(source);
@@ -63,7 +64,7 @@ static class ClipConverter
         if (end <= start) throw new RewindException("Choose a part to keep first.");
         if (quality >= 100 && bitrate == null && v.Codec == codec)
         {
-            double len = ClipTrimmer.Trim(source, start, end, dest, audio);
+            double len = ClipTrimmer.Trim(source, start, end, dest, audio, volumes);
             progress(1);
             return len;
         }
@@ -138,7 +139,7 @@ static class ClipConverter
                     var (off, size) = (fr.Offset, fr.Size);
                     samples.Add((Clock.Seconds(fr.Pts), vt, size, Ticks.ToVideo(fr.Pts), fr.Key, () => ReadAt(spillFs, off, size)));
                 }
-                foreach (var a in ClipAudio.Pick(source, r, audio, end + 0.1))
+                foreach (var a in ClipAudio.Pick(source, r, audio, end + 0.1, volumes))
                 {
                     if (a.Count == 0 || a.AudioConfig == null) continue;
                     // Starts at the packet nearest the first frame; an edit list lines it up exactly.

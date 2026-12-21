@@ -288,8 +288,10 @@ final class ClipPreview: ObservableObject {
     @Published private(set) var sounds: [ClipSound] = []
     @Published private(set) var soundsOn: Set<Int> = []
     private var soundNames: [String] = []
+    /// Percent per sound track, 100 (as recorded) when missing.
+    @Published var soundVolumes: [Int: Int] = [:]
     /// nil keeps the clip's sound as recorded, empty saves none, several are mixed into one.
-    var soundChoice: [Int]? { sounds.isEmpty ? nil : SoundTracks.choose(sounds, on: soundsOn) }
+    var soundChoice: [Int]? { sounds.isEmpty ? nil : SoundTracks.choose(sounds, on: soundsOn, volumes: soundVolumes) }
 
     /// Renaming the selected clip: the text being typed.
     @Published private(set) var renaming = false
@@ -326,6 +328,7 @@ final class ClipPreview: ObservableObject {
         sounds = []
         soundsOn = []
         soundNames = []
+        soundVolumes = [:]
         Task {
             let names = await SoundTracks.names(of: url)
             guard self.item?.url == url else { return }
@@ -336,11 +339,11 @@ final class ClipPreview: ObservableObject {
     }
 
     /// Runs `work` on a hidden copy of `source` with only the chosen sound, removed afterwards.
-    fileprivate static func withSound(_ choice: [Int], names: [String], of source: URL,
+    fileprivate static func withSound(_ choice: [Int], names: [String], volumes: [Int: Int], of source: URL,
                                       _ work: (URL) async throws -> Void) async throws {
         let tmp = source.deletingLastPathComponent().appendingPathComponent(".sound-\(UUID().uuidString).\(source.pathExtension)")
         defer { try? FileManager.default.removeItem(at: tmp) }
-        try await SoundTracks.rewrite(source, to: tmp, plan: SoundTracks.plan(for: choice, names: names))
+        try await SoundTracks.rewrite(source, to: tmp, plan: SoundTracks.plan(for: choice, names: names), volumes: volumes)
         try await work(tmp)
     }
     let player = AVPlayer()
@@ -421,14 +424,14 @@ final class ClipPreview: ObservableObject {
 
     private func saveTrim(_ source: ClipItem, range: CMTimeRange) {
         let format = exportFormat
-        let choice = soundChoice, names = soundNames
-        if format != .original { convert(source, range: range, format: format, sound: choice, names: names); return }
+        let choice = soundChoice, names = soundNames, volumes = soundVolumes
+        if format != .original { convert(source, range: range, format: format, sound: choice, names: names, volumes: volumes); return }
         isSavingTrim = true
         let dest = ClipTrimmer.outputURL(for: source.url)
         Task {
             do {
                 if let choice {
-                    try await Self.withSound(choice, names: names, of: source.url) { try await ClipTrimmer.trim($0, range: range, to: dest) }
+                    try await Self.withSound(choice, names: names, volumes: volumes, of: source.url) { try await ClipTrimmer.trim($0, range: range, to: dest) }
                 } else {
                     try await ClipTrimmer.trim(source.url, range: range, to: dest)
                 }
@@ -478,7 +481,7 @@ enum ClipTrimmer {
 
 extension ClipPreview {
     /// Re-encodes the trimmed range (or the whole clip, if the handles weren't moved) into a new file.
-    fileprivate func convert(_ source: ClipItem, range: CMTimeRange, format: ExportFormat, sound: [Int]?, names: [String]) {
+    fileprivate func convert(_ source: ClipItem, range: CMTimeRange, format: ExportFormat, sound: [Int]?, names: [String], volumes: [Int: Int]) {
         isSavingTrim = true
         convertProgress = 0
         let quality = exportQuality
@@ -492,7 +495,7 @@ extension ClipPreview {
                         ClipPreview.shared.convertProgress = p
                     }
                 }
-                if let sound { try await Self.withSound(sound, names: names, of: source.url, run) } else { try await run(source.url) }
+                if let sound { try await Self.withSound(sound, names: names, volumes: volumes, of: source.url, run) } else { try await run(source.url) }
                 ClipTags.copy(from: source.url, to: dest)
                 isSavingTrim = false
                 convertProgress = nil
@@ -712,6 +715,7 @@ struct SaveAsRow: View {
                     }
                 }
                 if !preview.sounds.isEmpty { soundRow }
+                ForEach(preview.sounds.filter { preview.soundsOn.contains($0.track) }) { volumeRow($0) }
                 Text(preview.exportFormat == .original
                      ? "Drag the yellow handles, then click Trim. Saves without re-encoding; the original is kept."
                      : "Drag the handles (or leave them at the ends for the whole clip), then click Trim. Re-encodes into a new file; the original is kept.")
@@ -759,9 +763,28 @@ struct SaveAsRow: View {
         switch preview.soundChoice {
         case nil: "as recorded"
         case let c? where c.isEmpty: "no sound"
+        case let c? where c.contains { preview.soundVolumes[$0, default: 100] != 100 }: "volume changed"
         case let c? where c.count == 1: "only this"
         default: "mixed when saved"
         }
+    }
+
+    /// How loud one switched-on sound is in the saved clip: 0 to 200%, snapping to 100.
+    private func volumeRow(_ s: ClipSound) -> some View {
+        let value = preview.soundVolumes[s.track, default: 100]
+        return HStack(spacing: Theme.s(8)) {
+            Text(s.name).font(Theme.font(9.5)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                .frame(width: labelWidth, alignment: .leading)
+            Slider(value: Binding(get: { Double(value) }, set: { v in
+                let percent = Int((v / 5).rounded()) * 5
+                preview.soundVolumes[s.track] = abs(percent - 100) <= 5 ? 100 : percent
+            }), in: 0...200)
+                .tint(Theme.accent).controlSize(.small).frame(maxWidth: Theme.s(180))
+                .accessibilityLabel("\(s.name) volume")
+            Text("\(value)%").font(Theme.font(10.5, .semibold)).monospacedDigit().frame(width: Theme.s(34), alignment: .trailing)
+            Spacer(minLength: 0)
+        }
+        .help("How loud \(s.name) is in the saved clip")
     }
 
     private func soundChip(_ s: ClipSound) -> some View {

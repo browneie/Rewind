@@ -362,11 +362,13 @@ static class ClipTrimmer
     }
 
     /// `start` and `end` are in seconds from the start of the clip as it's shown (edit lists applied).
-    public static Task<double> TrimAsync(string source, double start, double end, string dest, int[]? audio = null) =>
-        Task.Run(() => Trim(source, start, end, dest, audio));
+    public static Task<double> TrimAsync(string source, double start, double end, string dest, int[]? audio = null,
+                                         IReadOnlyDictionary<int, int>? volumes = null) =>
+        Task.Run(() => Trim(source, start, end, dest, audio, volumes));
 
     /// `audio`: which sound tracks to keep, as from ClipAudio.Choose (null keeps them all).
-    public static double Trim(string source, double start, double end, string dest, int[]? audio = null)
+    public static double Trim(string source, double start, double end, string dest, int[]? audio = null,
+                              IReadOnlyDictionary<int, int>? volumes = null)
     {
         var r = Mp4Reader.Open(source);
         var v = r.Video ?? throw new RewindException("This clip has no video.");
@@ -403,7 +405,7 @@ static class ClipTrimmer
             samples.Add((v.Presented(i) - t0, vt, size, (long)Math.Round((v.Presented(i) - t0) * Mp4Muxer.VideoTimescale), v.IsSync(i), () => Read(off, size)));
         }
 
-        foreach (var a in ClipAudio.Pick(source, r, audio, end + 0.1))
+        foreach (var a in ClipAudio.Pick(source, r, audio, end + 0.1, volumes))
         {
             if (a.Count == 0 || a.AudioConfig == null) continue;
             // Audio starts at the packet nearest the keyframe as players that ignore edit lists see them, so those
@@ -1425,6 +1427,7 @@ sealed class ClipView : StackPanel
         var format = s.ExportFormat;
         int quality = s.ExportQuality;
         int[]? audio = saveAs!.AudioChoice;
+        var volumes = saveAs.Volumes;
         bool sound = audio is not { Length: 0 };
         string with = audio is { Length: > 0 } ? " with " + saveAs.ChosenNames : sound ? "" : " without sound";
         CancelTrim();
@@ -1443,7 +1446,7 @@ sealed class ClipView : StackPanel
             if (format == ExportFormat.Original)
             {
                 var dest = ClipTrimmer.OutputPath(source, sound ? "trimmed" : "trimmed, no sound");
-                double length = await ClipTrimmer.TrimAsync(source, start, end, dest, audio);
+                double length = await ClipTrimmer.TrimAsync(source, start, end, dest, audio, volumes);
                 ClipTags.Copy(source, dest);
                 ClipLibrary.Refresh();
                 Toast.Show("Trimmed clip saved" + with, $"{Format.Duration(length)} · {Path.GetFileName(dest)}", Sym.Scissors, Theme.Accent,
@@ -1457,7 +1460,7 @@ sealed class ClipView : StackPanel
                 var dest = ClipConverter.OutputPath(source, format, whole, sound);
                 var ui = Dispatcher;
                 await ClipConverter.ConvertAsync(source, start, end, format, quality, dest,
-                    pr => ui.BeginInvoke(() => saveAs?.ShowProgress(format, pr)), audio);
+                    pr => ui.BeginInvoke(() => saveAs?.ShowProgress(format, pr)), audio, volumes);
                 ClipTags.Copy(source, dest);
                 ClipLibrary.Refresh();
                 long after = 0;
@@ -1504,13 +1507,17 @@ sealed class SaveAsRow : StackPanel
     // Which of the clip's sounds go into the saved part. Each new trim starts with the clip's sound as it is.
     readonly DockPanel soundRow = new() { LastChildFill = true, Margin = new Thickness(0, 0, 0, Theme.S(7)) };
     readonly WrapPanel soundChips = new();
+    readonly StackPanel volumeRows = new();
+    readonly Dictionary<int, int> volumes = new();
     readonly TextBlock soundNote;
     List<ClipSound> sounds = new();
     readonly HashSet<int> soundsOn = new();
     readonly bool square;
 
     /// The tracks to save (see ClipAudio.Choose): null keeps the clip's sound as it is.
-    public int[]? AudioChoice => sounds.Count == 0 ? null : ClipAudio.Choose(sounds, soundsOn);
+    public int[]? AudioChoice => sounds.Count == 0 ? null : ClipAudio.Choose(sounds, soundsOn, volumes);
+    /// Percent per sound track (100 when missing), as it is now.
+    public Dictionary<int, int> Volumes => new(volumes);
     public string ChosenNames => string.Join(" + ", sounds.Where(x => soundsOn.Contains(x.Track)).Select(x => x.Name));
 
     /// `square`: square corners, for the layouts whose panels are square (Console, Sidebar, Classic).
@@ -1536,6 +1543,7 @@ sealed class SaveAsRow : StackPanel
         soundNote.Margin = new Thickness(Theme.S(4), 0, 0, Theme.S(4));
         soundRow.Children.Add(soundChips);
         Children.Add(soundRow);
+        Children.Add(volumeRows);
         choices.Children.Add(first);
         slider = new QualitySlider(p) { Width = Theme.S(140), Height = Theme.S(20), VerticalAlignment = VerticalAlignment.Center };
         slider.Changed += v => { s.ExportQuality = v; ShowWord(); };
@@ -1583,6 +1591,7 @@ sealed class SaveAsRow : StackPanel
     {
         sounds = list;
         soundsOn.Clear();
+        volumes.Clear();
         foreach (var x in list) if (x.On) soundsOn.Add(x.Track);
         ShowSoundChips();
     }
@@ -1628,15 +1637,56 @@ sealed class SaveAsRow : StackPanel
             };
             soundChips.Children.Add(chip);
         }
-        var choice = AudioChoice;
-        soundNote.Text = choice == null ? "as recorded" : choice.Length == 0 ? "no sound" : choice.Length == 1 ? "only this" : "mixed when saved";
+        ShowSoundNote();
         soundChips.Children.Add(soundNote);
+        ShowVolumes();
+    }
+
+    void ShowSoundNote()
+    {
+        var choice = AudioChoice;
+        soundNote.Text = choice == null ? "as recorded" : choice.Length == 0 ? "no sound"
+            : choice.Any(t => volumes.GetValueOrDefault(t, 100) != 100) ? "volume changed"
+            : choice.Length == 1 ? "only this" : "mixed when saved";
+    }
+
+    /// One slider per switched-on sound: how loud it is in the saved clip, 0 to 200%, snapping to 100.
+    void ShowVolumes()
+    {
+        volumeRows.Visibility = soundRow.Visibility;
+        volumeRows.Children.Clear();
+        foreach (var x in sounds.Where(x => soundsOn.Contains(x.Track)))
+        {
+            int track = x.Track, value = volumes.GetValueOrDefault(track, 100);
+            var name = RowLabel(x.Name);
+            name.TextTrimming = TextTrimming.CharacterEllipsis;
+            var percent = Theme.Text($"{value}%", 10.5, FontWeights.SemiBold, p.TextBrush);
+            percent.VerticalAlignment = VerticalAlignment.Center;
+            percent.Margin = new Thickness(Theme.S(8), 0, 0, 0);
+            // The quality slider runs 0 to 100, so half of the volume.
+            var bar = new QualitySlider(p) { Width = Theme.S(140), Height = Theme.S(20), Value = value / 2, ToolTip = $"How loud {x.Name} is in the saved clip" };
+            bar.Changed += v =>
+            {
+                int to = (int)Math.Round(v * 2 / 5.0) * 5;
+                if (Math.Abs(to - 100) <= 5) to = 100;
+                volumes[track] = to;
+                bar.Value = to / 2;
+                percent.Text = $"{to}%";
+                ShowSoundNote();
+                changed();
+            };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, Theme.S(4)) };
+            row.Children.Add(name);
+            row.Children.Add(bar);
+            row.Children.Add(percent);
+            volumeRows.Children.Add(row);
+        }
     }
 
     public void ShowChoices()
     {
         choices.Visibility = note.Visibility = Visibility.Visible;
-        soundRow.Visibility = sounds.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        soundRow.Visibility = volumeRows.Visibility = sounds.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         progress.Visibility = Visibility.Collapsed;
         formats.Children.Clear();
         foreach (var f in ClipConverter.Formats())
@@ -1673,7 +1723,7 @@ sealed class SaveAsRow : StackPanel
 
     public void ShowProgress(ExportFormat format, double fraction)
     {
-        choices.Visibility = note.Visibility = soundRow.Visibility = Visibility.Collapsed;
+        choices.Visibility = note.Visibility = soundRow.Visibility = volumeRows.Visibility = Visibility.Collapsed;
         progress.Visibility = Visibility.Visible;
         double w = Math.Max(Width - Theme.S(200), Theme.S(60));
         bar.Width = w;

@@ -458,6 +458,38 @@ enum SelfTest {
             if !inspect(dest, audioTracks: want.count, allowNoAudio: want.isEmpty) || !checkNames(dest, want) { ok = false }
             try? FileManager.default.removeItem(at: dest)
         }
+        // Volume: one track at 50% is half as loud, boosted it's louder but never reaches clipping.
+        if SoundTracks.choose(sources, on: [1, 2], volumes: [1: 150]) != [2, 1] { print("FAIL a changed volume should re-save the sound"); ok = false }
+        if SoundTracks.softLimit(0.5) != 0.5 || SoundTracks.softLimit(-9) < -1 || SoundTracks.softLimit(9) > 1 { print("FAIL soft limit"); ok = false }
+        var peaks: [Int: Float] = [:]
+        for percent in [100, 50, 200] {
+            let dest = source.deletingLastPathComponent().appendingPathComponent("selftest-volume-\(percent).mp4")
+            try? FileManager.default.removeItem(at: dest)
+            let peak: Float? = wait {
+                do {
+                    try await SoundTracks.rewrite(source, to: dest, plan: [([1], "Mic")], volumes: [1: percent])
+                    let asset = AVURLAsset(url: dest)
+                    let reader = try AVAssetReader(asset: asset)
+                    let out = AVAssetReaderTrackOutput(track: try await asset.loadTracks(withMediaType: .audio)[0], outputSettings: [
+                        AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
+                        AVLinearPCMIsNonInterleaved: false,
+                    ])
+                    reader.add(out)
+                    reader.startReading()
+                    var peak: Float = 0
+                    while let s = out.copyNextSampleBuffer() {
+                        try s.withAudioBufferList { list, _ in for b in list { for v in UnsafeBufferPointer<Float>(b) { peak = max(peak, abs(v)) } } }
+                    }
+                    return peak
+                } catch { return nil }
+            }
+            peaks[percent] = peak
+            try? FileManager.default.removeItem(at: dest)
+        }
+        if let full = peaks[100], let half = peaks[50], let double = peaks[200] {
+            print(String(format: "volume peaks: 50%% %.3f, 100%% %.3f, 200%% %.3f", half, full, double))
+            if abs(half - full / 2) > full * 0.1 || double <= full * 1.2 || double > 1.02 { print("FAIL volume"); ok = false }
+        } else { print("FAIL saving a changed volume"); ok = false }
         return ok
     }
 

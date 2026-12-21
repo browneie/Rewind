@@ -387,6 +387,19 @@ static class SelfTest
         }
         catch (Exception e) { Console.WriteLine($"FAIL convert with game + mic: {e}"); ok = false; }
         finally { File.Delete(converted); }
+        // Volume: a changed one re-saves the sound, and boosting never reaches clipping.
+        var boost = new Dictionary<int, int> { [Track("Chat")] = 200 };
+        var chat = ClipAudio.Choose(sounds, sounds.Select(x => x.Track).ToList(), boost);
+        if (chat == null || ClipAudio.SoftLimit(0.5f) != 0.5f || ClipAudio.SoftLimit(9) > 1 || ClipAudio.SoftLimit(-9) < -1)
+        { Console.WriteLine("FAIL volume choice or soft limit"); ok = false; }
+        var louder = ClipTrimmer.OutputPath(source, "trimmed, louder");
+        try
+        {
+            ClipTrimmer.Trim(source, 0.4, length, louder, chat, boost);
+            ok &= Inspect(louder, audioTracks: 1, minSeconds: length - 0.6);
+        }
+        catch (Exception e) { Console.WriteLine($"FAIL saving a changed volume: {e}"); ok = false; }
+        finally { File.Delete(louder); }
         return ok;
     }
 
