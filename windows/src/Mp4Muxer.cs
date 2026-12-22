@@ -105,6 +105,8 @@ sealed class Mp4Muxer : IDisposable
             var m = new Mp4Muxer(path, file);
             m.ReadJournal(new BinaryReader(list), file.Length);
             seconds = m.VideoSeconds;
+            // Not an empty recording: its index is damaged. Never thrown away by itself.
+            if (seconds <= 0 && file.Length > 1_000_000) throw new RewindException("The recording's index is damaged.");
             if (seconds > 0)
             {
                 file.SetLength(m.position);

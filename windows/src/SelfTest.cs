@@ -71,6 +71,13 @@ static class SelfTest
 
         Record(0);
         Check(Mp4Muxer.Recover(path) == 0 && !File.Exists(path) && !File.Exists(index), "a recording without video stays behind");
+        Record(10);
+        using (var f = new FileStream(path, FileMode.Open)) f.SetLength(2_000_000);
+        File.WriteAllText(index, "damaged");
+        bool refused = false;
+        try { Mp4Muxer.Recover(path); } catch (RewindException) { refused = true; }
+        Check(refused && File.Exists(path) && File.Exists(index), "a recording with a damaged index was thrown away");
+        File.Delete(path); File.Delete(index);
         Check(Format.Duration(59) == "59s" && Format.Duration(754) == "12:34" && Format.Duration(5403) == "1:30:03", "durations");
         Console.WriteLine("recovering a cut-off recording: " + (ok ? "ok" : "failed"));
         return ok;
