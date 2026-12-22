@@ -59,7 +59,7 @@ final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         }
         let pid = ProcessInfo.processInfo.processIdentifier
         let mine = content.applications.filter { $0.processID == pid }
-        if mine.isEmpty { NSLog("Rewind: couldn't find itself to exclude from capture") }
+        if mine.isEmpty { Log.info("couldn't find itself to exclude from capture") }
         // A display: every app's sound except Rewind's own (system audio), not just apps with windows on that display.
         return Target(filter: SCContentFilter(display: chosenDisplay, excludingApplications: mine, exceptingWindows: []),
                       appName: nil, displayID: chosenDisplay.displayID)
@@ -123,6 +123,7 @@ final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
             appAudio = AppAudioWatcher(skipping: target.pids, onSample: { [weak self] sample, track in
                 self?.onAudio?(sample, track)
             }, onProblem: { message in
+                Log.info("app sound: " + message)
                 Task { @MainActor in
                     Toast.show("Apps aren't on tracks of their own", message, icon: "speaker.slash.fill", tint: .orange, duration: 6)
                 }

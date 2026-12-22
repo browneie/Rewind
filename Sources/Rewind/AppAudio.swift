@@ -89,11 +89,11 @@ final class AppAudioWatcher: @unchecked Sendable {
         do {
             let tap = try AppTap(objects: objects, track: track, onSample: onSample)
             lock.lock(); live[key] = tap; lock.unlock()
-            NSLog("Rewind: recording \(track.name(main: "")) on its own track")
+            Log.info("app sound: recording \(track.name(main: "")) on its own track")
         } catch {
             failed.insert(key)
             lock.lock(); live[key] = nil; lock.unlock()
-            NSLog("Rewind: can't record \(track.name(main: "")) on its own: \(error.localizedDescription)")
+            Log.error("app sound: can't record \(track.name(main: "")) on its own", error)
             if !reported {
                 reported = true
                 onProblem(error.localizedDescription)

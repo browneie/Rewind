@@ -31,6 +31,7 @@ enum Toast {
     }
 
     static func error(_ title: String, _ error: Error) {
+        Log.error(title, error)
         show(title, error.localizedDescription, icon: "xmark.octagon.fill", tint: .red, duration: 6)
     }
 

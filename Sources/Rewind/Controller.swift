@@ -240,6 +240,8 @@ final class Controller: ObservableObject {
                     await Controller.mixDown(rec.url, enabled: mix)
                     Controller.shared.tag(rec.url, game: game, inputs: inputs)
                     ClipLibrary.shared.refreshIfShown()
+                    if let because { Log.info("recording stopped by itself: " + because) }
+                    if rec.dropped > 0 { Log.info("recording left out \(rec.dropped) frames the drive couldn't keep up with") }
                     let note = because.map { "\($0), so recording stopped · " } ?? (rec.dropped > 0 ? "The drive couldn't keep up, so parts skip · " : "")
                     Toast.show("Recording saved", "\(note)\(formatDuration(length)) · \(rec.url.lastPathComponent)",
                                icon: note.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
@@ -266,6 +268,7 @@ final class Controller: ObservableObject {
         do {
             try await SoundTracks.mixMic(url)
         } catch {
+            Log.error("mixing the mic in", error)
             Toast.show("Kept separate audio tracks", "Mixing failed: \(error.localizedDescription)",
                        icon: "exclamationmark.triangle.fill", tint: .orange)
             try? await Task.sleep(for: .seconds(2))
@@ -374,12 +377,14 @@ final class Controller: ObservableObject {
             captureStarted = Date()
             runningSignature = sig
             captureInfo = engine.info
+            Log.info("capturing: " + captureInfo)
             announceTarget(sig)
             updateInputs()
             return true
         } catch {
             // Trying again after capture stopped by itself: only the last failure is worth a notice.
             let again = replayActive && !recording && (1..<Self.retryDelays.count).contains(replayRetries)
+            Log.error("start capture", error)
             if !again { reportStartError(error) }
             failAll()
             if again { retryReplay() }

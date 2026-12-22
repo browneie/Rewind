@@ -71,6 +71,7 @@ final class Updater: ObservableObject {
                 }
                 if CommandLine.arguments.contains("--update-auto-install") { install(release) }
             } catch {
+                Log.error("update check", error)
                 state = userInitiated ? .failed("Couldn't check for updates: \(error.localizedDescription)") : .idle
                 if !userInitiated { Toast.release() }
             }
@@ -144,6 +145,7 @@ final class Updater: ObservableObject {
     }
 
     private func fail(_ message: String) {
+        Log.info("update: " + message)
         state = .failed(message)
         Toast.show("Couldn't update Rewind", message, icon: "exclamationmark.triangle.fill", tint: .orange, duration: 8)
     }

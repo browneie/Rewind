@@ -124,6 +124,7 @@ enum SelfTest {
         if !testShare(recURL) { failed = true }
         if !testShrink(recURL) { failed = true }
         if !testCleanup(dir: dir) { failed = true }
+        if !testLog(dir: dir) { failed = true }
         if !testGames(dir: dir) { failed = true }
         if !testRename(dir: dir) { failed = true }
         if !testMP3(recURL, dir: dir) { failed = true }
@@ -443,6 +444,18 @@ enum SelfTest {
     }
 
     /// Only Rewind's own files older than the limit go; everything else stays.
+    /// The log keeps the newest lines and one older file.
+    private static func testLog(dir: URL) -> Bool {
+        let url = dir.appendingPathComponent("log-test/rewind.log"), old = url.appendingPathExtension("old")
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        for i in 1...5 { Log.write("info", "line \(i)", to: url, limit: 80) } // about 34 bytes each: full after three
+        let now = (try? String(contentsOf: url, encoding: .utf8)) ?? "", before = (try? String(contentsOf: old, encoding: .utf8)) ?? ""
+        print("log: \(now.split(separator: "\n").last ?? "")")
+        let ok = now.hasSuffix(" [info] line 5\n") && now.split(separator: "\n").count == 2 && before.split(separator: "\n").count == 3
+        if !ok { print("FAIL log") }
+        return ok
+    }
+
     /// Game grouping: clips tagged with a game (or named after an app) are listed under it, the rest under Other.
     private static func testGames(dir: URL) -> Bool {
         let fm = FileManager.default

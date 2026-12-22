@@ -1,10 +1,11 @@
 # Builds the Windows app on GitHub's Windows machines.
 #  - Pushes and pull requests that touch windows/: make sure it builds, and run the tests that need no
 #    video hardware, which GitHub's Windows machines don't have. Run windows\build.ps1 -SelfTest on a real PC for the rest.
-#  - Publishing a release (or running this by hand with a tag): build, sign with the "Rewind Release"
+#  - Running this by hand with a tag, while the release is still a draft: build, sign with the "Rewind Release"
 #    certificate from the repository secrets WINDOWS_CERT_PFX (the .pfx as base64) and
 #    WINDOWS_CERT_PASSWORD, and attach the installers and zips to that release. The in-app updater only
-#    installs installers signed with that same certificate.
+#    installs installers signed with that same certificate. Publishing a release that doesn't have its Windows
+#    files yet does the same, in case that step was forgotten.
 name: Windows
 
 on:
@@ -12,7 +13,7 @@ on:
     branches: [main]
     paths: ['windows/**', '.github/workflows/windows.yml']
   pull_request:
-    paths: ['windows/**']
+    paths: ['windows/**', '.github/workflows/windows.yml']
   release:
     types: [published]
   workflow_dispatch:
@@ -22,7 +23,7 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   check:
@@ -30,10 +31,13 @@ jobs:
     if: (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'release ')) || github.event_name == 'pull_request'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
+      - name: Check that every file has the same version number
+        shell: bash
+        run: ./version.sh --check
       - name: Build
         run: .\windows\build.ps1
       - name: Test what needs no graphics card
@@ -42,17 +46,24 @@ jobs:
           exit $LASTEXITCODE
 
   release:
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'release' && !contains(join(github.event.release.assets.*.name), '-Setup.exe'))
     runs-on: windows-latest
+    permissions:
+      contents: write # to attach the files
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG }}
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
+      - name: Check the version number
+        shell: bash
+        run: ./version.sh --check "${TAG#v}"
       - name: Install Inno Setup
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
