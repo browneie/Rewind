@@ -8,7 +8,7 @@ struct ReplaySnapshot {
     var soundName = SoundNames.all
 }
 
-/// Rolling in-memory buffer of already-encoded video plus raw audio, like ShadowPlay's Instant Replay.
+/// Rolling in-memory buffer of already-encoded video and sound, like ShadowPlay's Instant Replay.
 /// Always starts on a keyframe so a clip can be written without re-encoding.
 final class ReplayBuffer: @unchecked Sendable {
     private let lock = NSLock()
@@ -65,8 +65,10 @@ final class ReplayBuffer: @unchecked Sendable {
     }
 
     private func trimAudioLocked(_ track: AudioTrack, before time: Double) {
-        guard var arr = audio[track], let idx = arr.firstIndex(where: { $0.presentationTimeStamp.seconds >= time }) else { return }
-        if idx > 0 { arr.removeFirst(idx); audio[track] = arr }
+        // A second's worth at a time: this runs for every frame and packet. In place, since a copy of a long replay's list is slow.
+        guard let oldest = audio[track]?.first, oldest.presentationTimeStamp.seconds < time - 1,
+              let idx = audio[track]?.firstIndex(where: { $0.presentationTimeStamp.seconds >= time }) else { return }
+        audio[track]?.removeFirst(idx)
     }
 
     func snapshot() -> ReplaySnapshot {

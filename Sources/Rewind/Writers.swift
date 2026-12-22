@@ -29,9 +29,12 @@ enum ClipWriter {
                 var audioInputs: [AVAssetWriterInput] = []
                 // The clip's own sound first, then the microphone, then each app's (see SoundNames).
                 for track in snap.audio.keys.sorted() {
-                    let samples = (snap.audio[track] ?? []).filter {
-                        $0.presentationTimeStamp >= start && $0.presentationTimeStamp <= end
-                    }
+                    let all = snap.audio[track] ?? []
+                    // AAC needs the packets just before the clip to warm up on.
+                    let from = all.first?.isAAC == true ? start - CMTime(value: 4096, timescale: 48_000) : start
+                    var samples = all.filter { $0.presentationTimeStamp >= from && $0.presentationTimeStamp <= end }
+                    var warmUp = CMSampleBuffer.aacWarmUp
+                    for i in samples.indices.prefix(3) { samples[i] = samples[i].markingWarmUp(&warmUp) }
                     guard let first = samples.first, let fmt = first.formatDescription else { continue }
                     let ain = audioInput(fmt, aac: first.isAAC, name: track.name(main: snap.soundName))
                     if writer.canAdd(ain) { writer.add(ain); jobs.append((ain, samples)); audioInputs.append(ain) }
@@ -117,6 +120,7 @@ final class LiveRecorder: @unchecked Sendable {
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var audioInputs: [AudioTrack: AVAssetWriterInput] = [:]
+    private var warmUp: [AudioTrack: Int64] = [:]
     private var startPTS: CMTime = .invalid
     private var lastPTS: CMTime = .invalid
     private var finished = false
@@ -197,7 +201,8 @@ final class LiveRecorder: @unchecked Sendable {
         }
         guard let ain = audioInputs[track], sample.presentationTimeStamp >= startPTS,
               ain.isReadyForMoreMediaData else { return }
-        ain.append(sample)
+        // shortcut: AAC's warm-up costs the recording's first 0.05 s of sound; keep the last few packets if that ever matters.
+        ain.append(sample.markingWarmUp(&warmUp[track, default: CMSampleBuffer.aacWarmUp]))
     }
 
     private func makeWriter(videoFormat: CMFormatDescription, start: CMTime) throws {

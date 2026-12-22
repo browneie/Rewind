@@ -5,7 +5,7 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Wraps an SCStream: raw frames go into the hardware encoder, audio is copied out.
+/// Wraps an SCStream: raw frames go into the hardware encoder, sound is compressed to AAC.
 final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     var onVideo: ((CMSampleBuffer) -> Void)?
     var onAudio: ((CMSampleBuffer, AudioTrack) -> Void)?
@@ -16,6 +16,7 @@ final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
     private var encoder: VideoEncoder?
     private let videoQueue = DispatchQueue(label: "rewind.capture.video", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "rewind.capture.audio", qos: .userInteractive)
+    private var systemSound = SoundCompressor(), micSound = SoundCompressor() // audioQueue only
 
     struct Target {
         let filter: SCContentFilter
@@ -107,6 +108,7 @@ final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         if sig.systemAudio { try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue) }
         if sig.microphone { try s.addStreamOutput(self, type: .microphone, sampleHandlerQueue: audioQueue) }
 
+        audioQueue.sync { systemSound = SoundCompressor(); micSound = SoundCompressor() }
         encoder = enc
         stream = s
         do {
@@ -166,9 +168,9 @@ final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
                   let pixelBuffer = sample.imageBuffer else { return }
             encoder?.encode(pixelBuffer, pts: sample.presentationTimeStamp)
         case .audio:
-            if let copy = sample.deepCopyAudio() { onAudio?(copy, .system) }
+            for s in systemSound.compress(sample) { onAudio?(s, .system) }
         case .microphone:
-            if let copy = sample.deepCopyAudio() { onAudio?(copy, .mic) }
+            for s in micSound.compress(sample) { onAudio?(s, .mic) }
         @unknown default:
             break
         }

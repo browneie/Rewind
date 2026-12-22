@@ -47,6 +47,7 @@ enum SelfTest {
         let chunk = 1024
         var audioFrame: Int64 = 0
         let pcmFormat = AVAudioFormat(cmAudioFormatDescription: afmt!)
+        let systemSound = SoundCompressor(), micSound = SoundCompressor() // as CaptureEngine does it
         guard let appEncoder = try? AACTrackEncoder(input: pcmFormat) else { print("FAIL AAC encoder"); return 1 }
         let base = CMClockGetTime(CMClockGetHostTimeClock())
 
@@ -62,8 +63,8 @@ enum SelfTest {
                 let apts = base + CMTime(value: audioFrame, timescale: 48_000)
                 if let s = makeAudio(fmt: afmt!, frames: chunk, startFrame: audioFrame, pts: apts, hz: 440)?.deepCopyAudio(),
                    let m = makeAudio(fmt: afmt!, frames: chunk, startFrame: audioFrame, pts: apts, hz: 660)?.deepCopyAudio() {
-                    router.audio(s, .system)
-                    router.audio(m, .mic)
+                    for packets in systemSound.compress(s) { router.audio(packets, .system) }
+                    for packets in micSound.compress(m) { router.audio(packets, .mic) }
                     if let app = makeAudio(fmt: afmt!, frames: chunk, startFrame: audioFrame, pts: apts, hz: 880),
                        let pcm = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: AVAudioFrameCount(chunk)) {
                         pcm.frameLength = AVAudioFrameCount(chunk)
@@ -105,7 +106,7 @@ enum SelfTest {
 
         print(String(format: "buffered %.2fs (replay length 3s)", buffered))
         for url in [clipURL, recURL] {
-            if !inspect(url, audioTracks: 3) || !checkNames(url, ["All sound", "Mic", "Discord"]) { failed = true }
+            if !inspect(url, audioTracks: 3) || !checkNames(url, ["All sound", "Mic", "Discord"]) || !marksWarmUp(url, tracks: 3) { failed = true }
         }
 
         // Mixing the mic in: the first track becomes "All sound + Mic", the mic and the app keep their own.
@@ -125,6 +126,7 @@ enum SelfTest {
         if !testShrink(recURL) { failed = true }
         if !testCleanup(dir: dir) { failed = true }
         if !testLog(dir: dir) { failed = true }
+        if !testSoundTiming(dir: dir) { failed = true }
         if !testGames(dir: dir) { failed = true }
         if !testRename(dir: dir) { failed = true }
         if !testMP3(recURL, dir: dir) { failed = true }
@@ -444,6 +446,102 @@ enum SelfTest {
     }
 
     /// Only Rewind's own files older than the limit go; everything else stays.
+    /// Sound compressed as it arrives stays in time with the picture, in a clip that starts partway through and with
+    /// a microphone that changes format on the way. There's a click at half past every second.
+    private static func testSoundTiming(dir: URL) -> Bool {
+        let url = dir.appendingPathComponent("selftest-timing.mp4")
+        try? FileManager.default.removeItem(at: url)
+        let replay = ReplayBuffer()
+        replay.duration = 3
+        let base = CMTime(value: 1000, timescale: 1)
+        func feed(_ track: AudioTrack, rate: Int, channels: UInt32, from: Double, to: Double, _ compressor: SoundCompressor) {
+            let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: channels)!
+            for start in stride(from: Int(from * Double(rate)), to: Int(to * Double(rate)), by: 480) {
+                guard let sample = makeAudio(fmt: format.formatDescription, frames: 480, startFrame: 0,
+                                             pts: base + CMTime(value: Int64(start), timescale: Int32(rate)), hz: 0) else { print("FAIL sound timing: no sample"); return }
+                try? sample.withAudioBufferList { list, _ in
+                    for buffer in list {
+                        guard let p = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                        for i in 0..<480 {
+                            let t = (start + i) % rate - rate / 2
+                            p[i] = 0..<(rate / 100) ~= t ? 0.8 * sinf(Float(t) * 2 * .pi * 2000 / Float(rate)) : 0
+                        }
+                    }
+                }
+                for s in compressor.compress(sample) { replay.appendAudio(s, track: track) }
+            }
+        }
+        feed(.system, rate: 48_000, channels: 2, from: 0, to: 6, SoundCompressor())
+        let mic = SoundCompressor()
+        feed(.mic, rate: 48_000, channels: 1, from: 0, to: 4, mic)
+        feed(.mic, rate: 44_100, channels: 2, from: 4, to: 6, mic)
+        do {
+            let encoder = try VideoEncoder(width: 640, height: 360, fps: 60, codec: .h264, bitrate: 1_000_000) { replay.append(EncodedFrame($0)) }
+            for i in 0..<360 {
+                var pb: CVPixelBuffer?
+                CVPixelBufferPoolCreatePixelBuffer(nil, encoder.pixelBufferPool!, &pb)
+                guard let pb else { continue }
+                fill(pb, luma: 80)
+                encoder.encode(pb, pts: base + CMTime(value: Int64(i), timescale: 60))
+            }
+            encoder.flush()
+        } catch { print("FAIL sound timing: \(error)"); return false }
+
+        let snapshot = replay.snapshot()
+        let start = snapshot.video[0].pts.seconds - base.seconds
+        // Sound from before the clip goes, except for the half second kept on purpose and up to a second more.
+        let held = (snapshot.audio[.system]?.first).map { start - ($0.presentationTimeStamp.seconds - base.seconds) } ?? -1
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var saved = false
+        ClipWriter.write(snapshot, to: url) { r in
+            if case .success = r { saved = true } else { print("FAIL sound timing: \(r)") }
+            done.signal()
+        }
+        done.wait()
+        guard saved else { return false }
+        let worst: [Double] = wait {
+            var worst: [Double] = []
+            let asset = AVURLAsset(url: url)
+            for track in (try? await asset.loadTracks(withMediaType: .audio)) ?? [] {
+                guard let reader = try? AVAssetReader(asset: asset) else { continue }
+                let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                    AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
+                    AVLinearPCMIsNonInterleaved: false, AVNumberOfChannelsKey: 1, AVSampleRateKey: 48_000])
+                reader.add(out)
+                reader.startReading()
+                var last = -1.0, off = 0.0, clicks = 0
+                while let b = out.copyNextSampleBuffer() {
+                    guard let data = try? b.dataBuffer?.dataBytes() else { continue }
+                    data.withUnsafeBytes { raw in
+                        for (i, v) in raw.bindMemory(to: Float.self).enumerated() where abs(v) > 0.3 {
+                            let t = start + b.presentationTimeStamp.seconds + Double(i) / 48_000
+                            if t - last > 0.5 { clicks += 1; off = max(off, abs(t - t.rounded(.down) - 0.5)) }
+                            last = t
+                        }
+                    }
+                }
+                worst.append(clicks >= 3 ? off : 1)
+            }
+            return worst
+        }
+        print("sound timing: clicks off by at most " + worst.map { String(format: "%.1f ms", $0 * 1000) }.joined(separator: ", ") + String(format: "; %.2f s of sound before the clip", held))
+        // After the microphone changes, it may be off by up to one packet (21 ms).
+        let ok = worst.count == 2 && worst[0] < 0.005 && worst[1] < 0.022 && 0...1.6 ~= held && marksWarmUp(url, tracks: 2)
+        if !ok { print("FAIL sound timing") }
+        return ok
+    }
+
+    /// Every sound track has to say how long AAC's warm-up is ("sgpd" is where). Apple's players know anyway, so
+    /// reading the clip back here can't tell, but in others the sound would be 44 ms late.
+    private static func marksWarmUp(_ url: URL, tracks: Int) -> Bool {
+        guard var rest = try? Data(contentsOf: url)[...] else { return false }
+        var found = 0
+        while let r = rest.range(of: Data("sgpd".utf8)) { found += 1; rest = rest[r.upperBound...] }
+        let ok = found > 0 && found % tracks == 0 // a recording's index is in it twice
+        if !ok { print("FAIL \(url.lastPathComponent): \(found) notes on the warm-up for \(tracks) sound tracks") }
+        return ok
+    }
+
     /// The log keeps the newest lines and one older file.
     private static func testLog(dir: URL) -> Bool {
         let url = dir.appendingPathComponent("log-test/rewind.log"), old = url.appendingPathExtension("old")
@@ -565,14 +663,17 @@ enum SelfTest {
         let abl = AudioBufferList.allocate(maximumBuffers: 2)
         defer { free(abl.unsafeMutablePointer) }
         var storage: [UnsafeMutablePointer<Float>] = []
-        for ch in 0..<2 {
+        guard let asbd = fmt.audioStreamBasicDescription else { return nil }
+        let channels = Int(asbd.mChannelsPerFrame)
+        abl.count = channels
+        for ch in 0..<channels {
             let p = UnsafeMutablePointer<Float>.allocate(capacity: frames)
             for n in 0..<frames { p[n] = 0.2 * sin(2 * .pi * hz * Float(startFrame + Int64(n)) / 48_000) }
             storage.append(p)
             abl[ch] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(frames * 4), mData: p)
         }
         defer { storage.forEach { $0.deallocate() } }
-        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 48_000), presentationTimeStamp: pts, decodeTimeStamp: .invalid)
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: Int32(asbd.mSampleRate)), presentationTimeStamp: pts, decodeTimeStamp: .invalid)
         var sb: CMSampleBuffer?
         CMSampleBufferCreate(allocator: nil, dataBuffer: nil, dataReady: false, makeDataReadyCallback: nil, refcon: nil,
                              formatDescription: fmt, sampleCount: frames, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
