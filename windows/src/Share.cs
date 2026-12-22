@@ -134,7 +134,7 @@ static class ClipSharer
     /// The file itself, exactly the way Explorer's Copy puts it there (Windows' own data object for the file, with
     /// the shell's file list, file contents and "copy" as the drop effect), so Discord and other apps attach it on
     /// paste. A bare file list (WPF's SetFileDropList) gets pasted into Discord as an empty file.
-    static bool Put(string path)
+    public static bool Put(string path)
     {
         var full = System.IO.Path.GetFullPath(path);
         for (int i = 0; ; i++)

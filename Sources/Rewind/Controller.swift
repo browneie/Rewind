@@ -41,12 +41,59 @@ final class Controller: ObservableObject {
                 let key = AppTarget.key(for: app)
                 MainActor.assumeIsolated {
                     let c = Controller.shared
+                    if name == NSWorkspace.didTerminateApplicationNotification { c.appClosed(app) }
                     guard !c.settings.captureAppID.isEmpty, key == c.settings.captureAppID else { return }
                     // Give a launching app a moment to open its window.
                     c.scheduleRetarget(after: name == NSWorkspace.didLaunchApplicationNotification ? 3 : 0.5)
                 }
             })
         }
+        workspaceObservers.append(nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            MainActor.assumeIsolated { Controller.shared.appCameForward(app) }
+        })
+    }
+
+    // MARK: The game in front
+
+    /// Clips saved since each game opened, for the session recap.
+    private var session: [String: [URL]] = [:]
+
+    private func appCameForward(_ app: NSRunningApplication) {
+        let key = AppTarget.key(for: app)
+        if settings.gameSettings[key] != nil, settings.activeGame != key { settings.activeGame = key }
+        updateInputs()
+    }
+
+    private func appClosed(_ app: NSRunningApplication) {
+        if AppTarget.key(for: app) == settings.activeGame { settings.activeGame = "" }
+        guard let name = app.localizedName, let urls = session.removeValue(forKey: name), settings.sessionRecap else { return }
+        // Renamed, deleted or moved since: already dealt with.
+        let clips = urls.filter { FileManager.default.fileExists(atPath: $0.path) }.reversed().map { url in
+            ClipItem(url: url, date: (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date())
+        }
+        guard !clips.isEmpty else { return }
+        let open = { OverlayState.shared.settings = nil; OverlayState.shared.recap = Recap(game: name, clips: clips); OverlayController.shared.show() }
+        Toast.show("\(name) session", "You saved \(clips.count) clip\(clips.count == 1 ? "" : "s"). Keep or delete them?",
+                   icon: "film.stack", tint: Theme.accent, duration: 12, button: ("Review", open), onClick: open)
+    }
+
+    /// Runs the key recorder only when it's wanted, and has it look only while a game is in front.
+    func updateInputs() {
+        let r = InputRecorder.shared
+        guard settings.recordInputs, isCapturing else { r.stop(); return }
+        r.keep(seconds: Double(settings.replaySeconds), since: recordingClock)
+        r.watching = !OverlayController.shared.isVisible && InputRecorder.isGame(NSWorkspace.shared.frontmostApplication)
+        r.start()
+    }
+    /// When the recording in progress started, on the capture clock.
+    private var recordingClock: Double?
+
+    /// Notes what a saved clip is from.
+    private func tag(_ url: URL, game: String?, inputs: InputTrack?) {
+        ClipTags.set(url, .game, game)
+        if let inputs { ClipTags.set(url, .inputs, inputs.text) }
+        if let game { session[game, default: []].append(url) }
     }
 
     private func scheduleRetarget(after delay: Double) {
@@ -111,6 +158,8 @@ final class Controller: ObservableObject {
         guard let url = makeOutputURL(prefix: namePrefix("Replay"), ext: "mp4") else { return }
         let mix = settings.mixMicrophone
         let game = currentGame()
+        let first = snap.video.first(where: \.isKey) ?? snap.video[0]
+        let inputs = settings.recordInputs ? InputRecorder.shared.track(from: first.pts.seconds, to: snap.video[snap.video.count - 1].pts.seconds) : nil
         savesInFlight += 1
         ClipWriter.write(snap, to: url) { result in
             Task { @MainActor in
@@ -118,7 +167,7 @@ final class Controller: ObservableObject {
                 switch result {
                 case .success(let length):
                     await Controller.mixDown(url, enabled: mix)
-                    ClipTags.set(url, .game, game)
+                    Controller.shared.tag(url, game: game, inputs: inputs)
                     ClipLibrary.shared.refreshIfShown()
                     Toast.show("Replay saved", "\(formatDuration(length)) · \(url.lastPathComponent)",
                                icon: "checkmark.circle.fill", tint: Theme.accent, duration: 5,
@@ -143,6 +192,8 @@ final class Controller: ObservableObject {
         recordingGame = currentGame()
         recording = true
         recordingStart = Date()
+        recordingClock = InputRecorder.now
+        updateInputs()
         engine.forceKeyframe()
         reconcile { [weak self] ok in
             guard let self, ok, self.recording else { return }
@@ -160,6 +211,9 @@ final class Controller: ObservableObject {
         recordingStart = nil
         let mix = settings.mixMicrophone
         let game = recordingGame
+        let inputs = settings.recordInputs ? rec.span.flatMap { InputRecorder.shared.track(from: $0.start, to: $0.end) } : nil
+        recordingClock = nil
+        updateInputs()
         savesInFlight += 1
         rec.finish { result in
             Task { @MainActor in
@@ -167,7 +221,7 @@ final class Controller: ObservableObject {
                 switch result {
                 case .success(let length):
                     await Controller.mixDown(rec.url, enabled: mix)
-                    ClipTags.set(rec.url, .game, game)
+                    Controller.shared.tag(rec.url, game: game, inputs: inputs)
                     ClipLibrary.shared.refreshIfShown()
                     Toast.show("Recording saved", "\(formatDuration(length)) · \(rec.url.lastPathComponent)",
                                icon: "checkmark.circle.fill", tint: Theme.accent, duration: 5,
@@ -200,7 +254,7 @@ final class Controller: ObservableObject {
         Task {
             do {
                 try await CaptureEngine.screenshot(displayID: displayID, appID: appID, showCursor: cursor, to: url)
-                ClipTags.set(url, .game, game)
+                tag(url, game: game, inputs: nil)
                 ClipLibrary.shared.refreshIfShown()
                 Toast.show("Screenshot saved", url.lastPathComponent, icon: "camera.fill", tint: Theme.screenshot,
                            button: ("Copy", { ClipSharer.shared.copy(url) })) { OverlayController.shared.show(preview: url) }
@@ -220,6 +274,8 @@ final class Controller: ObservableObject {
         let cleanupSig = settings.autoCleanup ? "\(settings.cleanupDays)|\(settings.outputDirectory.path)" : ""
         if cleanupSig != lastCleanupSig { lastCleanupSig = cleanupSig; cleanUpOldClips() }
         if isCapturing, runningSignature != settings.captureSignature { reconcile() }
+        updateInputs()
+        PhoneServer.shared.update()
     }
 
     // MARK: Auto-cleanup
@@ -293,6 +349,7 @@ final class Controller: ObservableObject {
             runningSignature = sig
             captureInfo = engine.info
             announceTarget(sig)
+            updateInputs()
             return true
         } catch {
             reportStartError(error)
@@ -337,6 +394,7 @@ final class Controller: ObservableObject {
         isCapturing = false
         runningSignature = nil
         captureInfo = ""
+        updateInputs()
     }
 
     private func captureDied(_ error: Error) {

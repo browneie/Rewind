@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .store(in: &cancellables)
 
         controller.startCleanupSchedule()
+        PhoneServer.shared.update()
         if settings.checkForUpdates {
             // The update notice goes first: other launch notices wait for the check (8 s at most).
             Toast.hold(upTo: 8)

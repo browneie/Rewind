@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import ImageIO
 import CoreMedia
 import VideoToolbox
 
@@ -110,7 +111,123 @@ enum SelfTest {
         if !testGames(dir: dir) { failed = true }
         if !testRename(dir: dir) { failed = true }
         if !testMP3(recURL, dir: dir) { failed = true }
+        if !testInputs(recURL) { failed = true }
+        if !testPictures(recURL) { failed = true }
+        if !testPhone(recURL, dir: dir) { failed = true }
         return failed ? 1 : 0
+    }
+
+    /// The input overlay: a clip's keys survive being stored and trimmed, and drawing them changes only their corner.
+    private static func testInputs(_ source: URL) -> Bool {
+        var ok = true
+        let w = InputKey.w.bit, click = InputKey.left.bit
+        let track = InputTrack([.init(t: 0, mask: 0), .init(t: 1.25, mask: w), .init(t: 2, mask: w | click), .init(t: 3.5, mask: 0)])
+        let part = track.part(from: 1.5, to: 3)
+        if track.text != "0.0,yq.2,ku.1ky,15o.0" || InputTrack(track.text) != track || InputTrack("junk") != nil { print("FAIL inputs: stored text \(track.text)"); ok = false }
+        if track.mask(at: 1.2) != 0 || track.mask(at: 1.25) != w || track.mask(at: 9) != 0 { print("FAIL inputs: wrong keys at a time"); ok = false }
+        if part?.changes != [.init(t: 0, mask: w), .init(t: 0.5, mask: w | click)] || track.part(from: 4, to: 5) != nil { print("FAIL inputs: trimming"); ok = false }
+
+        let recorder = InputRecorder()
+        recorder.note(w, at: 10) // no game in front: ignored
+        recorder.watching = true
+        recorder.note(w, at: 11); recorder.note(w, at: 11.01)
+        recorder.watching = false
+        recorder.note(w, at: 12)
+        if recorder.track(from: 10.5, to: 13)?.changes != [.init(t: 0, mask: 0), .init(t: 0.5, mask: w), .init(t: 1.5, mask: 0)] {
+            print("FAIL inputs: recorded outside a game"); ok = false
+        }
+
+        let dest = ClipTrimmer.outputURL(for: source, label: "keys")
+        let changed: (corner: Double, rest: Double)? = wait {
+            do {
+                try await ClipConverter.convert(source, range: CMTimeRange(start: .zero, duration: CMTime(value: 3, timescale: 1)), format: .h264,
+                                                quality: 100, to: dest, inputs: track) { _ in }
+                // The middle of a frame: on the edge between two, rounding could pick a different one in each file.
+                let a = try await gray(source, at: 2.508), b = try await gray(dest, at: 2.508)
+                var corner = 0.0, rest = 0.0
+                for y in 0..<a.h { for x in 0..<a.w {
+                    let d = Double(abs(Int(a.px[y * a.w + x]) - Int(b.px[y * b.w + x])))
+                    if x < a.w * 3 / 10, y > a.h * 7 / 10 { corner += d } else { rest += d }
+                } }
+                let n = Double(a.w * a.h)
+                return (corner / (n * 0.09), rest / (n * 0.91))
+            } catch { print("FAIL inputs: \(error)"); return nil }
+        }
+        if let changed {
+            print(String(format: "keys drawn: corner changed by %.1f, the rest by %.1f (of 255)", changed.corner, changed.rest))
+            if changed.corner < 8 || changed.rest > 3 { print("FAIL inputs: drawing"); ok = false }
+        } else { ok = false }
+        if !inspect(dest, audioTracks: 3) { ok = false }
+        try? FileManager.default.removeItem(at: dest)
+        return ok
+    }
+
+    private static func gray(_ url: URL, at t: Double) async throws -> (px: [UInt8], w: Int, h: Int) {
+        let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        gen.requestedTimeToleranceBefore = .zero
+        gen.requestedTimeToleranceAfter = .zero
+        let image = try await gen.image(at: CMTime(seconds: t, preferredTimescale: 600)).image
+        var px = [UInt8](repeating: 0, count: image.width * image.height)
+        CGContext(data: &px, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width,
+                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return (px, image.width, image.height)
+    }
+
+    /// Save frame and Save as GIF: a full-size picture, and a loop of the right length; too long a GIF is refused.
+    private static func testPictures(_ source: URL) -> Bool {
+        var ok = true
+        let frame: URL? = wait { try? await FrameSaver.save(source, at: CMTime(value: 5, timescale: 4)) }
+        let size = frame.flatMap { CGImageSourceCreateWithURL($0 as CFURL, nil) }.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }.map { ($0.width, $0.height) }
+        let natural: CGSize? = wait { try? await AVURLAsset(url: source).loadTracks(withMediaType: .video).first?.load(.naturalSize) }
+        print("frame saved: \(frame?.lastPathComponent ?? "none"), \(size.map { "\($0.0)×\($0.1)" } ?? "unreadable")")
+        if size == nil || size!.0 != Int(natural?.width ?? 0) || size!.1 != Int(natural?.height ?? 0) { print("FAIL save frame"); ok = false }
+        if let frame { try? FileManager.default.removeItem(at: frame) }
+
+        let dest = ClipTrimmer.outputURL(for: source, label: "GIF", ext: "gif")
+        let made: Error? = wait {
+            do { try await GifMaker.make(source, range: CMTimeRange(start: CMTime(value: 1, timescale: 1), duration: CMTime(value: 2, timescale: 1)), to: dest) { _ in }; return nil }
+            catch { return error }
+        }
+        let gif = CGImageSourceCreateWithURL(dest as CFURL, nil), count = gif.map(CGImageSourceGetCount) ?? 0
+        let delay = gif.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
+            .flatMap { ($0[kCGImagePropertyGIFDictionary] as? [CFString: Any])?[kCGImagePropertyGIFDelayTime] as? Double } ?? 0
+        print("gif: \(count) frames × \(delay) s, \(ClipSharer.fileSize(dest)) bytes")
+        if made != nil || abs(Double(count) * delay - 2) > 0.1 { print("FAIL gif: \(made.map { "\($0)" } ?? "wrong length")"); ok = false }
+        try? FileManager.default.removeItem(at: dest)
+        let refused: Bool = wait {
+            do { try await GifMaker.make(source, range: CMTimeRange(start: .zero, duration: CMTime(value: 60, timescale: 1)), to: dest) { _ in }; return false } catch { return true }
+        }
+        if !refused { print("FAIL gif: a minute-long one should be refused"); ok = false }
+        return ok
+    }
+
+    /// Phone access only answers with the right key, and only with files the gallery lists.
+    private static func testPhone(_ source: URL, dir: URL) -> Bool {
+        let clips = dir.appendingPathComponent("phone"), fm = FileManager.default
+        try? fm.removeItem(at: clips)
+        try? fm.createDirectory(at: clips, withIntermediateDirectories: true)
+        let name = "Replay 2026-01-02 at 03.04.05.mp4"
+        try? fm.copyItem(at: source, to: clips.appendingPathComponent(name))
+        try? Data("secret".utf8).write(to: clips.appendingPathComponent("notes.txt"))
+        try? Data("secret".utf8).write(to: dir.appendingPathComponent("Replay outside.mp4"))
+        ClipTags.set(clips.appendingPathComponent(name), .favorite, "1")
+        let site = PhoneSite(key: "k3y", dir: clips, prefixes: [])
+        func missing(_ t: String) -> Bool { if case .missing = site.answer(t) { return true }; return false }
+        var ok = true
+        for t in ["/", "/clips", "/wrong/clips", "//clips", "/k3y", "/k3y/clip/notes.txt", "/k3y/clip/..%2FReplay%20outside.mp4", "/k3y/clip/../Replay%20outside.mp4",
+                  "/k3y/clip/.DS_Store", "/k3y/clip/", "/k3y/thumb/nope.mp4", "/k3y/nothing"] where !missing(t) { print("FAIL phone: answered \(t)"); ok = false }
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        if case .file(let url, "video/mp4", true) = site.answer("/k3y/clip/\(encoded)?download"), url.lastPathComponent == name {} else { print("FAIL phone: clip"); ok = false }
+        if case .data(let jpeg, "image/jpeg") = site.answer("/k3y/thumb/\(encoded)"), jpeg.count > 100 {} else { print("FAIL phone: thumbnail"); ok = false }
+        if case .data(let json, _) = site.answer("/k3y/clips"), let rows = try? JSONSerialization.jsonObject(with: json) as? [[String: Any]],
+           rows.count == 1, rows[0]["file"] as? String == name, rows[0]["favorite"] as? Bool == true {} else { print("FAIL phone: list"); ok = false }
+        // A favourite outlives auto-cleanup.
+        let later = Date().addingTimeInterval(400 * 86_400)
+        if Cleanup.run(in: clips, olderThan: 1, now: later, remove: { _ in }).count != 0 { print("FAIL cleanup took a favourite"); ok = false }
+        try? fm.removeItem(at: clips)
+        try? fm.removeItem(at: dir.appendingPathComponent("Replay outside.mp4"))
+        print("phone access: \(ok ? "ok" : "failed")")
+        return ok
     }
 
     /// The MP3 encoder: a tone and speech-like sound decode (with Apple's decoder) to what went in, in stereo at

@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Rewind</title>
+<style>
+  :root { color-scheme: dark; --bg: #121211; --text: #ecebe7; --muted: #979690; --line: #2e2d2a; --on: #34d17b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+         padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); }
+  h1 { font-size: 26px; margin: 4px 0 12px; letter-spacing: -.02em; }
+  button, a { font: inherit; color: inherit; }
+  #filters { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 14px; }
+  #filters button { flex: none; min-height: 36px; border: 1px solid var(--line); background: none; border-radius: 18px; padding: 0 14px; }
+  #filters [aria-pressed=true] { border-color: var(--on); background: #34d17b26; }
+  #clips { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 16px 12px; }
+  .clip { border: 0; background: none; padding: 0; text-align: left; min-width: 0; }
+  .clip img { width: 100%; aspect-ratio: 16/9; object-fit: cover; background: #000; border-radius: 8px; display: block; }
+  .clip b { display: block; margin-top: 7px; font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .clip span, #note { color: var(--muted); font-size: 13px; }
+  #viewer { position: fixed; inset: 0; background: var(--bg); padding: inherit; overflow: auto; }
+  #viewer[hidden] { display: none; }
+  #viewer video, #viewer img { width: 100%; max-height: 72vh; background: #000; border-radius: 8px; object-fit: contain; }
+  .row { display: flex; justify-content: space-between; align-items: center; min-height: 44px; gap: 12px; }
+  .row > * { border: 0; background: none; padding: 12px 0; text-decoration: none; }
+  #save { color: var(--on); font-weight: 600; }
+</style>
+<h1>Rewind</h1>
+<div id="filters"></div>
+<div id="clips"></div>
+<p id="note" role="status">Loading…</p>
+<div id="viewer" hidden>
+  <div class="row"><button id="back">‹ Back</button><a id="save" download>Download</a></div>
+  <div id="media"></div>
+  <h2 id="name" style="font-size:17px"></h2>
+</div>
+<script>
+  const $ = id => document.getElementById(id), el = (tag, props) => Object.assign(document.createElement(tag), props);
+  let clips = [], filter = "all";
+  const size = b => b > 1e9 ? (b / 1e9).toFixed(1) + " GB" : b > 1e6 ? Math.round(b / 1e6) + " MB" : Math.ceil(b / 1e3) + " KB";
+  const file = c => "clip/" + encodeURIComponent(c.file);
+
+  function draw() {
+    const games = [...new Set(clips.map(c => c.game).filter(Boolean))];
+    const choices = [["all", "All"], ...(clips.some(c => c.favorite) ? [["fav", "★ Favourites"]] : []), ...games.map(g => ["game:" + g, g])];
+    $("filters").replaceChildren(...(choices.length > 1 ? choices : []).map(([value, label]) => {
+      const b = el("button", { textContent: label, onclick() { filter = value; draw(); } });
+      b.setAttribute("aria-pressed", filter === value);
+      return b;
+    }));
+    const shown = clips.filter(c => filter === "all" || (filter === "fav" ? c.favorite : "game:" + c.game === filter));
+    $("clips").replaceChildren(...shown.map(c => {
+      const b = el("button", { className: "clip", onclick() { open(c); } });
+      b.append(el("img", { src: "thumb/" + encodeURIComponent(c.file), loading: "lazy", alt: "" }), el("b", { textContent: (c.favorite ? "★ " : "") + c.name }),
+               el("span", { textContent: new Date(c.date * 1000).toLocaleDateString() + " · " + size(c.bytes) }));
+      return b;
+    }));
+    $("note").textContent = shown.length ? "" : "No clips yet.";
+  }
+
+  function open(c) {
+    const m = c.video ? el("video", { src: file(c), controls: true, autoplay: true, playsInline: true }) : el("img", { src: file(c), alt: c.name });
+    m.onerror = () => $("name").textContent = c.name + " can't be played by this phone. You can still download it.";
+    $("media").replaceChildren(m);
+    $("name").textContent = c.name;
+    $("save").href = file(c) + "?download";
+    $("save").download = c.file;
+    $("viewer").hidden = false;
+    document.body.style.overflow = "hidden";
+    history.pushState(1, "");
+  }
+  onpopstate = () => { $("viewer").hidden = true; $("media").replaceChildren(); document.body.style.overflow = ""; };
+  $("back").onclick = () => history.back();
+
+  fetch("clips").then(r => { if (!r.ok) throw 0; return r.json(); }).then(list => { clips = list; draw(); })
+    .catch(() => $("note").textContent = "Couldn't reach Rewind. Check that the computer is on, on the same Wi-Fi, and that Phone access is still on.");
+</script>
+</html>

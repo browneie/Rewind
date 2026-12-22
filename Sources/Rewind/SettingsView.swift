@@ -515,6 +515,44 @@ struct SettingsPageView: View {
                   options: VideoCodec.allCases.map { ($0, $0.short) }, selection: $s.codec)
         ToggleRow(title: "Show mouse cursor", isOn: $s.showCursor)
         if !videoNotes.isEmpty { Note(text: videoNotes) }
+        ToggleRow(title: "Record keys and clicks", hint: "Trim can then draw them on the clip", isOn: $s.recordInputs)
+            .onChange(of: s.recordInputs) { _, on in if on { CGRequestListenEventAccess() } }
+        if s.recordInputs {
+            Note(text: "Only Q W E R A S D F, Shift, Control, Space and the mouse buttons, and only while a game is in front. Other keys are never looked at. If macOS asks, allow Rewind under Input Monitoring.")
+        }
+        gameRows
+    }
+
+    @ViewBuilder private var gameRows: some View {
+        SRow(title: "Settings per game", hint: "Used while that game is open") {
+            Menu("Add a game") {
+                ForEach(AppTarget.pickable().filter { s.gameSettings[AppTarget.key(for: $0)] == nil }, id: \.processIdentifier) { app in
+                    Button(app.localizedName ?? "Unknown app") {
+                        s.gameSettings[AppTarget.key(for: app)] = GameSettings(name: app.localizedName ?? "Unknown app", fps: s.fps, quality: s.quality, resolution: s.resolution)
+                    }
+                }
+            }
+            .fixedSize()
+        }
+        ForEach(s.gameSettings.sorted { $0.value.name.localizedCaseInsensitiveCompare($1.value.name) == .orderedAscending }, id: \.key) { key, game in
+            SRow(title: game.name) {
+                HStack(spacing: 6) {
+                    Picker("Resolution", selection: gameBinding(key, \.resolution, game.resolution)) { ForEach(Resolution.allCases) { Text($0.label).tag($0) } }
+                    Picker("Frame rate", selection: gameBinding(key, \.fps, game.fps)) {
+                        ForEach(Array(Set(Settings.presetFps + [game.fps])).sorted(), id: \.self) { Text("\($0) fps").tag($0) }
+                    }
+                    Picker("Quality", selection: gameBinding(key, \.quality, game.quality)) { ForEach(Quality.allCases) { Text($0.label).tag($0) } }
+                    Button { s.gameSettings[key] = nil } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).foregroundStyle(st.muted)
+                        .help("Use the normal settings for \(game.name)")
+                }
+                .labelsHidden().controlSize(.small).fixedSize()
+            }
+        }
+        if !s.gameSettings.isEmpty { Note(text: "Switching to a game with other settings restarts the replay buffer.") }
+    }
+
+    private func gameBinding<T>(_ key: String, _ field: WritableKeyPath<GameSettings, T>, _ now: T) -> Binding<T> {
+        Binding(get: { s.gameSettings[key]?[keyPath: field] ?? now }, set: { s.gameSettings[key]?[keyPath: field] = $0 })
     }
 
     /// 30 / 60 / 120, or 0 for Custom.
@@ -586,7 +624,8 @@ struct SettingsPageView: View {
         SRow(title: "Save to", hint: s.outputDirectory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) {
             SButton(title: "Choose…", action: chooseFolder)
         }
-        ToggleRow(title: "Delete old clips automatically", isOn: $s.autoCleanup)
+        ToggleRow(title: "Session recap", hint: "When a game closes, offers its new clips to keep or delete", isOn: $s.sessionRecap)
+        ToggleRow(title: "Delete old clips automatically", hint: "Favourites and renamed clips are kept", isOn: $s.autoCleanup)
         ChoiceRow(title: "Keep clips for", options: Cleanup.dayOptions.map { ($0, "\($0)d") }, selection: $s.cleanupDays)
             .disabled(!s.autoCleanup).opacity(s.autoCleanup ? 1 : 0.4)
         ChoiceRow(title: "Size limit for Copy",
@@ -696,6 +735,12 @@ struct SettingsPageView: View {
         if c.isCapturing {
             SRow(title: "Capturing now", hint: c.captureInfo) { EmptyView() }
         }
+        ToggleRow(title: "Phone access", hint: "Watch and download clips on a phone on the same Wi-Fi", isOn: $s.phoneAccess)
+            .onChange(of: s.phoneAccess) { _, on in
+                if on, s.phoneKey.isEmpty { s.phoneKey = PhoneServer.newKey() }
+                PhoneServer.shared.update()
+            }
+        if s.phoneAccess { PhoneRows() }
         SRow(title: "Version") { Text(u.currentVersion).font(valueFont).foregroundStyle(st.value) }
         ToggleRow(title: "Check for updates when Rewind starts", isOn: $s.checkForUpdates)
         SRow(title: "Updates", hint: updateStatus) { updateButton }
@@ -887,5 +932,37 @@ private struct StorageRows: View {
             }
         }
         .onAppear { if !storage.isShrinking { storage.measure() } }
+    }
+}
+
+/// Phone access's QR code and address.
+private struct PhoneRows: View {
+    @ObservedObject private var server = PhoneServer.shared
+    @ObservedObject private var s = Settings.shared
+    @Environment(\.settingsStyle) private var st
+
+    var body: some View {
+        if let address = server.address {
+            HStack(alignment: .center, spacing: 18) {
+                if let qr = PhoneServer.qrCode(address) {
+                    Image(nsImage: qr).interpolation(.none).resizable().frame(width: 132, height: 132).padding(6).background(Color.white)
+                        .accessibilityLabel("QR code for \(address)")
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Scan this with your phone's camera.").font(.system(size: 13)).foregroundStyle(st.text)
+                    Text(address).font(.system(size: 11, design: .monospaced)).foregroundStyle(st.muted).textSelection(.enabled)
+                    Button("Reset (signs out every phone)") {
+                        s.phoneKey = PhoneServer.newKey()
+                        server.update(restart: true)
+                    }
+                    .buttonStyle(.plain).underline().font(.system(size: 12)).foregroundStyle(st.muted)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 13)
+            Note(text: "Anyone with this address on your network can watch your clips, so only use it on Wi-Fi you trust. This Mac has to be awake.")
+        } else {
+            Note(text: server.problem ?? "Starting…")
+        }
     }
 }

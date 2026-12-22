@@ -25,7 +25,7 @@ enum OverlayLayout { Classic, Tiles, Panes, Console, Sidebar }
 enum OverlayAppearance { System, Light, Dark }
 
 /// What Trim saves: the original stream (no re-encode) or a new encode in another codec.
-enum ExportFormat { Original, H264, Hevc, Av1 }
+enum ExportFormat { Original, H264, Hevc, Av1, Gif }
 
 enum Resolution { Native = 0, P2160 = 2160, P1440 = 1440, P1080 = 1080, P720 = 720 }
 
@@ -92,6 +92,7 @@ static class Labels
         ExportFormat.Original => "Original",
         ExportFormat.H264 => "H.264",
         ExportFormat.Hevc => "HEVC",
+        ExportFormat.Gif => "GIF",
         _ => "AV1",
     };
 
@@ -103,6 +104,9 @@ static class Labels
         _ => null,
     };
 }
+
+/// A game's own video settings (Settings → Video → Settings per game).
+sealed record GameSettings(string Name, int Fps, Quality Quality, Resolution Resolution);
 
 record struct CaptureSignature(
     string DisplayId,
@@ -287,6 +291,11 @@ sealed class Settings : INotifyPropertyChanged
         public OverlayAppearance OverlayAppearance { get; set; } = OverlayAppearance.System;
         public ExportFormat ExportFormat { get; set; } = ExportFormat.Original;
         public int ExportQuality { get; set; } = 65;
+        public bool RecordInputs { get; set; }
+        public bool SessionRecap { get; set; } = true;
+        public bool PhoneAccess { get; set; }
+        public string PhoneKey { get; set; } = "";
+        public Dictionary<string, GameSettings> Games { get; set; } = new();
     }
 
     static readonly JsonSerializerOptions Json = new()
@@ -319,6 +328,9 @@ sealed class Settings : INotifyPropertyChanged
         if (x.ReplaySeconds is < 5 or > 3600) x.ReplaySeconds = 120;
         x.Hotkeys ??= new();
         x.AppPrefixes ??= new();
+        x.PhoneKey ??= "";
+        x.Games ??= new();
+        foreach (var bad in x.Games.Where(g => g.Value == null).Select(g => g.Key).ToList()) x.Games.Remove(bad);
         x.CleanupDays = Math.Max(1, x.CleanupDays);
         x.ShareLimitMB = Math.Clamp(x.ShareLimitMB, 0, MaxShareLimitMB);
         x.DisplayId ??= "";
@@ -395,6 +407,25 @@ sealed class Settings : INotifyPropertyChanged
     public const int MaxShareLimitMB = 10_000;
     /// Check GitHub for a newer version when Rewind starts.
     public bool CheckForUpdates { get => d.CheckForUpdates; set => Set(d.CheckForUpdates, value, v => d.CheckForUpdates = v); }
+    /// Note keys and clicks while a game is in front (InputRecorder).
+    public bool RecordInputs { get => d.RecordInputs; set => Set(d.RecordInputs, value, v => d.RecordInputs = v); }
+    /// Offer a game's new clips for review when it closes.
+    public bool SessionRecap { get => d.SessionRecap; set => Set(d.SessionRecap, value, v => d.SessionRecap = v); }
+    /// Phone access, and the secret in its address.
+    public bool PhoneAccess { get => d.PhoneAccess; set => Set(d.PhoneAccess, value, v => d.PhoneAccess = v); }
+    public string PhoneKey { get => d.PhoneKey; set => Set(d.PhoneKey, value ?? "", v => d.PhoneKey = v); }
+    /// Video settings for some games, by AppTarget key.
+    public IReadOnlyDictionary<string, GameSettings> Games => d.Games;
+    public void SetGame(string key, GameSettings? g)
+    {
+        if (g == null) d.Games.Remove(key); else d.Games[key] = g;
+        Save();
+        Changed?.Invoke();
+    }
+    /// The last of those games to come to the front, until it quits. Not saved.
+    public string ActiveGame { get; private set; } = "";
+    public void SetActiveGame(string key) { if (ActiveGame == key) return; ActiveGame = key; Changed?.Invoke(); }
+
     /// App names used to name clips ("Roblox"), so cleanup and Recent clips still recognise those files.
     public IReadOnlyList<string> AppPrefixes => d.AppPrefixes;
 
@@ -452,7 +483,9 @@ sealed class Settings : INotifyPropertyChanged
     public CaptureSignature CaptureSignature => new(
         DisplayId, CaptureAppId, CaptureAppName,
         AppRunning: CaptureAppId.Length > 0 && AppTarget.IsRunning(CaptureAppId),
-        Fps, Quality, CustomMbps, Codec, Resolution, ShowCursor, SystemAudio, Microphone, GameCapture);
+        Math.Clamp(Active?.Fps ?? Fps, MinFps, MaxFps), Active?.Quality ?? Quality, CustomMbps, Codec, Active?.Resolution ?? Resolution,
+        ShowCursor, SystemAudio, Microphone, GameCapture);
+    GameSettings? Active => d.Games.GetValueOrDefault(ActiveGame);
 }
 
 

@@ -50,6 +50,7 @@ struct ClipItem: Identifiable, Hashable {
     /// Renamed in the overlay ("insane clutch"): shown by its name, and kept by auto-cleanup.
     var isRenamed: Bool { ClipTags.get(url, .kind) != nil }
     var isVideo: Bool { kind != .screenshot }
+    var isFavorite: Bool { ClipTags.get(url, .favorite) != nil }
 
     /// "Replay 22.19.19", "Roblox 16.53.58 (trimmed)": the kind or app, and the time from the file name.
     var displayName: String {
@@ -107,6 +108,9 @@ final class ClipLibrary: ObservableObject {
     /// Which game's clips to show: nil for all, `ClipLibrary.other` for clips without a game.
     @Published var gameFilter: String? { didSet { if gameFilter != oldValue { refresh() } } }
     nonisolated static let other = "\u{0}other"
+    nonisolated static let favoritesOnly = "\u{0}favorites"
+    /// The starred clips, for the gallery's badges and filter.
+    @Published private(set) var favorites: Set<URL> = []
     private var scan: Task<Void, Never>?
     private var loaded: [URL: Date] = [:] // file date the metadata was loaded for
 
@@ -128,7 +132,13 @@ final class ClipLibrary: ObservableObject {
             total = found.total
             games = found.games
             hasOther = found.hasOther
-            if let filter, filter != Self.other, !found.games.contains(filter) { gameFilter = nil } // its last clip is gone
+            favorites = found.favorites
+            let gone = switch filter {
+            case nil, Self.other?: false
+            case Self.favoritesOnly?: found.favorites.isEmpty
+            case let game?: !found.games.contains(game)
+            }
+            if gone { gameFilter = nil } // its last clip is gone
             for item in found.items where loaded[item.url] != item.date {
                 await load(item)
                 guard !Task.isCancelled else { return }
@@ -139,10 +149,10 @@ final class ClipLibrary: ObservableObject {
     /// The newest clips (of one game, with `game`), and every game the folder has clips of.
     nonisolated static func recent(in dir: URL, excluding busy: URL?, appPrefixes: [String] = [],
                                    game: String? = nil, limit: Int = ClipLibrary.limit)
-        -> (items: [ClipItem], games: [String], hasOther: Bool, total: Int) {
+        -> (items: [ClipItem], games: [String], hasOther: Bool, total: Int, favorites: Set<URL>) {
         let keys: [URLResourceKey] = [.creationDateKey, .contentModificationDateKey, .isRegularFileKey]
         guard let files = try? FileManager.default.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { return ([], [], false, 0) }
+            at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { return ([], [], false, 0, []) }
         let skip = busy?.standardizedFileURL
         let all = files.compactMap { url -> ClipItem? in
             guard Cleanup.isRewindFile(url.lastPathComponent, appPrefixes: appPrefixes) || ClipTags.get(url, .kind) != nil,
@@ -156,8 +166,13 @@ final class ClipLibrary: ObservableObject {
         for item in all {
             if let g = item.game { if !games.contains(g) { games.append(g) } } else { hasOther = true }
         }
-        let shown = game.map { g in all.filter { g == other ? $0.game == nil : $0.game == g } } ?? all
-        return (Array(shown.prefix(limit)), games, hasOther, shown.count)
+        let favorites = Set(all.filter(\.isFavorite).map(\.url))
+        var shown = game.map { g in
+            all.filter { g == other ? $0.game == nil : g == favoritesOnly ? favorites.contains($0.url) : $0.game == g }
+        } ?? all
+        // View all puts favourites first; the short lists stay newest first, so a new clip is never pushed out.
+        if limit == .max { shown = shown.filter { favorites.contains($0.url) } + shown.filter { !favorites.contains($0.url) } }
+        return (Array(shown.prefix(limit)), games, hasOther, shown.count, favorites)
     }
 
     private func load(_ item: ClipItem) async {
@@ -257,15 +272,44 @@ final class ClipLibrary: ObservableObject {
         return dest
     }
 
-    func trash(_ item: ClipItem) {
+    func toggleFavorite(_ item: ClipItem) {
+        ClipTags.set(item.url, .favorite, item.isFavorite ? nil : "1")
+        if item.isFavorite { favorites.insert(item.url) } else { favorites.remove(item.url) }
+        refresh()
+    }
+
+    func trash(_ item: ClipItem) { trash([item]) }
+
+    /// Moves clips to the Trash, with Undo on the notice.
+    func trash(_ items: [ClipItem]) {
+        var moved: [(from: URL, to: URL)] = []
         do {
-            try FileManager.default.trashItem(at: item.url, resultingItemURL: nil)
-            Toast.show("Moved to the Trash", item.url.lastPathComponent, icon: "trash.fill", tint: .gray)
+            for item in items {
+                var to: NSURL?
+                try FileManager.default.trashItem(at: item.url, resultingItemURL: &to)
+                if let to { moved.append((item.url, to as URL)) }
+            }
         } catch {
             Toast.error("Couldn't move to the Trash", error)
         }
         refresh()
+        guard !moved.isEmpty else { return }
+        Toast.show("Moved to the Trash", moved.count == 1 ? moved[0].from.lastPathComponent : "\(moved.count) clips",
+                   icon: "trash.fill", tint: .gray, duration: 8, button: ("Undo", { ClipLibrary.shared.restore(moved) }))
     }
+
+    private func restore(_ moved: [(from: URL, to: URL)]) {
+        do {
+            for m in moved { try FileManager.default.moveItem(at: m.to, to: m.from) } // refuses to overwrite
+            Toast.show(moved.count == 1 ? "Clip restored" : "\(moved.count) clips restored", nil, icon: "arrow.uturn.backward", tint: Theme.accent)
+        } catch {
+            Toast.error("Couldn't restore from the Trash", error)
+        }
+        refresh()
+    }
+
+    /// Loads one clip's thumbnail and details, for views that list clips the gallery isn't showing.
+    func ensureLoaded(_ item: ClipItem) async { if loaded[item.url] != item.date { await load(item) } }
 }
 
 /// What the overlay is previewing, and the player for it.
@@ -286,10 +330,33 @@ final class ClipPreview: ObservableObject {
     @Published private(set) var convertProgress: Double?
     /// Trim's Sound row: the clip's sounds, and which are switched on (see SoundTracks.sources).
     @Published private(set) var sounds: [ClipSound] = []
-    @Published private(set) var soundsOn: Set<Int> = []
+    @Published private(set) var soundsOn: Set<Int> = [] { didSet { playChosenSounds() } }
     private var soundNames: [String] = []
     /// Percent per sound track, 100 (as recorded) when missing.
-    @Published var soundVolumes: [Int: Int] = [:]
+    @Published var soundVolumes: [Int: Int] = [:] { didSet { playChosenSounds() } }
+    /// The keys and clicks noted during the clip, and whether to draw them on what Trim saves.
+    @Published private(set) var inputs: InputTrack?
+    @Published var drawInputs = false
+
+    /// While trimming, the player plays the sounds that are switched on at their volumes, like the saved clip will.
+    private func playChosenSounds() {
+        guard let current = player.currentItem else { return }
+        let tracks = current.tracks.filter { $0.assetTrack?.mediaType == .audio }
+        guard isTrimming, let choice = soundChoice else {
+            for (i, t) in tracks.enumerated() { t.isEnabled = i == 0 } // only a clip's own sound plays by itself
+            current.audioMix = nil
+            return
+        }
+        for (i, t) in tracks.enumerated() { t.isEnabled = choice.contains(i) }
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = choice.compactMap { i in
+            guard tracks.indices.contains(i) else { return nil }
+            let p = AVMutableAudioMixInputParameters(track: tracks[i].assetTrack)
+            p.setVolume(Float(soundVolumes[i, default: 100]) / 100, at: .zero)
+            return p
+        }
+        current.audioMix = mix
+    }
     /// nil keeps the clip's sound as recorded, empty saves none, several are mixed into one.
     var soundChoice: [Int]? { sounds.isEmpty ? nil : SoundTracks.choose(sounds, on: soundsOn, volumes: soundVolumes) }
 
@@ -407,12 +474,15 @@ final class ClipPreview: ObservableObject {
         guard canTrim, let view = playerView, let source = item else { return }
         player.pause()
         loadSounds(source.url)
+        inputs = ClipTags.get(source.url, .inputs).flatMap(InputTrack.init)
+        drawInputs = false
         isTrimming = true
         view.window?.makeFirstResponder(view) // so Return / Esc go to the trim bar
         view.beginTrimming { [weak self] result in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.isTrimming = false
+                self.playChosenSounds()
                 guard result == .okButton, self.item == source, let current = self.player.currentItem else { return }
                 let start = current.reversePlaybackEndTime.isValid ? current.reversePlaybackEndTime : .zero
                 let end = current.forwardPlaybackEndTime.isValid ? current.forwardPlaybackEndTime : current.duration
@@ -420,11 +490,25 @@ final class ClipPreview: ObservableObject {
                 self.saveTrim(source, range: CMTimeRange(start: start, end: end))
             }
         }
+        // AVKit keeps Trim greyed out until something moves; a hair off the end counts, so the whole clip can be saved too.
+        if let current = player.currentItem, current.duration.isNumeric {
+            current.forwardPlaybackEndTime = current.duration - CMTime(value: 1, timescale: 1000)
+        }
     }
 
     private func saveTrim(_ source: ClipItem, range: CMTimeRange) {
         let format = exportFormat
         let choice = soundChoice, names = soundNames, volumes = soundVolumes
+        if format == .gif { saveGIF(source, range: range); return }
+        if drawInputs, let inputs {
+            Task {
+                // Drawing on it means re-encoding: "Original" keeps the clip's own format and bitrate.
+                let same = await SoundTracks.isHEVC(source.url) ? ExportFormat.hevc : .h264
+                convert(source, range: range, format: format == .original ? same : format, sound: choice, names: names, volumes: volumes,
+                        inputs: inputs, original: format == .original)
+            }
+            return
+        }
         if format != .original { convert(source, range: range, format: format, sound: choice, names: names, volumes: volumes); return }
         isSavingTrim = true
         let dest = ClipTrimmer.outputURL(for: source.url)
@@ -435,7 +519,7 @@ final class ClipPreview: ObservableObject {
                 } else {
                     try await ClipTrimmer.trim(source.url, range: range, to: dest)
                 }
-                ClipTags.copy(from: source.url, to: dest)
+                ClipTags.copy(from: source.url, to: dest, inputs: range.start.seconds...range.end.seconds)
                 isSavingTrim = false
                 ClipLibrary.shared.refresh()
                 if self.item == source { open(url: dest) }
@@ -452,9 +536,9 @@ final class ClipPreview: ObservableObject {
 /// Cuts a time range out of a clip without re-encoding (like ffmpeg's -c copy).
 enum ClipTrimmer {
     /// "Replay … (trimmed).mp4", "(HEVC)", "(trimmed, H.264)", or with " 2" etc. if that exists.
-    static func outputURL(for source: URL, label: String = "trimmed") -> URL {
+    static func outputURL(for source: URL, label: String = "trimmed", ext: String? = nil) -> URL {
         let dir = source.deletingLastPathComponent()
-        let ext = source.pathExtension.isEmpty ? "mp4" : source.pathExtension
+        let ext = ext ?? (source.pathExtension.isEmpty ? "mp4" : source.pathExtension)
         let base = source.deletingPathExtension().lastPathComponent
         var url = dir.appendingPathComponent("\(base) (\(label)).\(ext)")
         var n = 2
@@ -481,22 +565,24 @@ enum ClipTrimmer {
 
 extension ClipPreview {
     /// Re-encodes the trimmed range (or the whole clip, if the handles weren't moved) into a new file.
-    fileprivate func convert(_ source: ClipItem, range: CMTimeRange, format: ExportFormat, sound: [Int]?, names: [String], volumes: [Int: Int]) {
+    fileprivate func convert(_ source: ClipItem, range: CMTimeRange, format: ExportFormat, sound: [Int]?, names: [String], volumes: [Int: Int],
+                             inputs: InputTrack? = nil, original: Bool = false) {
         isSavingTrim = true
         convertProgress = 0
-        let quality = exportQuality
+        let quality = original ? 100 : exportQuality
         Task {
             let duration = (try? await AVURLAsset(url: source.url).load(.duration).seconds) ?? range.duration.seconds
             let whole = range.start.seconds < 0.05 && range.end.seconds > duration - 0.05
-            let dest = ClipTrimmer.outputURL(for: source.url, label: whole ? format.label : "trimmed, \(format.label)")
+            let dest = ClipTrimmer.outputURL(for: source.url, label: ((whole ? [] : ["trimmed"]) + (original ? [] : [format.label])
+                + (inputs != nil ? ["keys"] : [])).joined(separator: ", "))
             do {
                 let run = { (from: URL) in
-                    try await ClipConverter.convert(from, range: range, format: format, quality: quality, to: dest) { p in
+                    try await ClipConverter.convert(from, range: range, format: format, quality: quality, to: dest, inputs: inputs) { p in
                         ClipPreview.shared.convertProgress = p
                     }
                 }
                 if let sound { try await Self.withSound(sound, names: names, volumes: volumes, of: source.url, run) } else { try await run(source.url) }
-                ClipTags.copy(from: source.url, to: dest)
+                ClipTags.copy(from: source.url, to: dest, inputs: inputs == nil ? range.start.seconds...range.end.seconds : nil)
                 isSavingTrim = false
                 convertProgress = nil
                 ClipLibrary.shared.refresh()
@@ -511,6 +597,25 @@ extension ClipPreview {
                 convertProgress = nil
                 Toast.error("Couldn't convert the clip", error)
             }
+        }
+    }
+}
+
+extension ClipPreview {
+    fileprivate func saveGIF(_ source: ClipItem, range: CMTimeRange) {
+        isSavingTrim = true
+        convertProgress = 0
+        let dest = ClipTrimmer.outputURL(for: source.url, label: "GIF", ext: "gif")
+        Task {
+            do {
+                try await GifMaker.make(source.url, range: range, to: dest) { ClipPreview.shared.convertProgress = $0 }
+                ClipSharer.putOnClipboard(dest)
+                let bytes = ByteCountFormatter.string(fromByteCount: ClipSharer.fileSize(dest), countStyle: .file)
+                Toast.show("GIF saved and copied", "\(bytes) · paste it into Discord, or find it next to the clip", icon: "photo.on.rectangle", tint: Theme.accent,
+                           duration: 6, button: ("Show in Finder", { OverlayController.shared.hide(); reveal(dest) }))
+            } catch { Toast.error("Couldn't save the GIF", error) }
+            isSavingTrim = false
+            convertProgress = nil
         }
     }
 }
@@ -549,11 +654,14 @@ struct ClipPane: View {
     var body: some View {
         let item = preview.item
         VStack(alignment: .leading, spacing: Theme.s(10)) {
-            HStack(spacing: Theme.s(8)) {
+            HStack(spacing: Theme.s(5)) {
                 if let item {
                     Image(systemName: item.icon).foregroundStyle(item.tint).font(Theme.font(13, .semibold))
                     VStack(alignment: .leading, spacing: 0) {
-                        ClipTitle(item: item, font: Theme.font(13, .semibold), text: item.title)
+                        HStack(spacing: Theme.s(5)) {
+                            ClipTitle(item: item, font: Theme.font(13, .semibold), text: item.title)
+                            StarButton(item: item, size: Theme.s(11))
+                        }
                         Text(lib.details(item)).font(Theme.font(10.5)).foregroundStyle(Theme.muted).lineLimit(1)
                     }
                 } else {
@@ -571,6 +679,9 @@ struct ClipPane: View {
                     if item.isVideo {
                         Chip(title: mp3.busy == item.url ? "\(Int(mp3.progress * 100))%" : nil, icon: "music.note") { mp3.save(item.url) }
                             .help("Save as MP3: the clip's sound, next to it")
+                    }
+                    if item.isVideo {
+                        Chip(title: nil, icon: "camera") { preview.saveFrame() }.help("Save this frame as a picture")
                     }
                     Chip(title: nil, icon: "pencil") { preview.beginRename() }.help("Rename")
                     Chip(title: nil, icon: "folder") { let url = item.url; close(); reveal(url) }.help("Show in Finder")
@@ -670,6 +781,7 @@ private struct ClipThumb: View {
                         .background(Circle().fill(.black.opacity(0.55)))
                         .padding(Theme.s(3))
                 }
+                .overlay(alignment: .topTrailing) { FavoriteBadge(url: item.url) }
                 .overlay(alignment: .bottomTrailing) {
                     if let d = lib.durations[item.url] {
                         Text(formatDuration(d)).font(Theme.mono(8, .bold))
@@ -683,6 +795,7 @@ private struct ClipThumb: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay(DragOut(url: item.url) { ClipPreview.shared.open(item) })
         .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
         .help(item.url.lastPathComponent)
     }
@@ -698,7 +811,7 @@ struct SaveAsRow: View {
             if let p = preview.convertProgress {
                 HStack(spacing: Theme.s(8)) {
                     ProgressView(value: p).tint(Theme.accent).frame(maxWidth: .infinity)
-                    Text("Converting to \(preview.exportFormat.label)… \(Int(p * 100))%")
+                    Text("\(preview.exportFormat == .gif ? "Making the GIF" : preview.drawInputs ? "Drawing your keys" : "Converting to \(preview.exportFormat.label)")… \(Int(p * 100))%")
                         .font(Theme.font(10.5)).foregroundStyle(.secondary).monospacedDigit()
                 }
             } else {
@@ -714,9 +827,16 @@ struct SaveAsRow: View {
                         HStack(spacing: Theme.s(8)) { quality }
                     }
                 }
-                if !preview.sounds.isEmpty { soundRow }
-                ForEach(preview.sounds.filter { preview.soundsOn.contains($0.track) }) { volumeRow($0) }
-                Text(preview.exportFormat == .original
+                if preview.exportFormat != .gif {
+                    if !preview.sounds.isEmpty { soundRow }
+                    ForEach(preview.sounds.filter { preview.soundsOn.contains($0.track) }) { volumeRow($0) }
+                    if preview.inputs != nil { keysRow }
+                }
+                Text(preview.exportFormat == .gif
+                     ? "Drag the handles around up to \(Int(GifMaker.maxSeconds)) seconds, then click Trim. GIFs have no sound; the original is kept."
+                     : preview.drawInputs && preview.exportFormat == .original
+                     ? "Drag the yellow handles, then click Trim. Drawing the keys re-encodes the video at its own quality; the original is kept."
+                     : preview.exportFormat == .original
                      ? "Drag the yellow handles, then click Trim. Saves without re-encoding; the original is kept."
                      : "Drag the handles (or leave them at the ends for the whole clip), then click Trim. Re-encodes into a new file; the original is kept.")
                     .font(Theme.font(9.5)).foregroundStyle(.secondary).lineLimit(2)
@@ -736,7 +856,7 @@ struct SaveAsRow: View {
     }
 
     @ViewBuilder private var quality: some View {
-        if preview.exportFormat != .original {
+        if preview.exportFormat.codecType != nil {
             Slider(value: Binding(get: { Double(preview.exportQuality) },
                                   set: { preview.exportQuality = Int($0.rounded()) }), in: 0...100)
                 .tint(Theme.accent).controlSize(.small).frame(minWidth: Theme.s(90))
@@ -807,16 +927,27 @@ struct SaveAsRow: View {
         .help(on ? "Leave \(s.name) out of the saved clip" : "Put \(s.name) in the saved clip")
     }
 
+    private var keysRow: some View {
+        HStack(spacing: Theme.s(8)) {
+            Text("Keys").font(Theme.font(10.5, .semibold)).foregroundStyle(.secondary).frame(width: labelWidth, alignment: .leading)
+            pill("Show keys and clicks", on: preview.drawInputs) { preview.drawInputs.toggle() }
+                .help("Draws the keys and mouse buttons you pressed on the saved clip")
+        }
+    }
+
     private func formatButton(_ f: ExportFormat) -> some View {
-        let on = preview.exportFormat == f
-        return Button { preview.exportFormat = f } label: {
-            Text(f.label).font(Theme.font(10, .semibold)).lineLimit(1).fixedSize()
+        pill(f.label, on: preview.exportFormat == f) { preview.exportFormat = f }
+            .help(f == .original ? "Keep the original video, no re-encoding" : f == .gif ? "A short, silent loop" : "Re-encode as \(f.label)")
+    }
+
+    private func pill(_ label: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label).font(Theme.font(10, .semibold)).lineLimit(1).fixedSize()
                 .padding(.horizontal, Theme.s(7)).padding(.vertical, Theme.s(3))
                 .background(RoundedRectangle(cornerRadius: square ? 0 : Theme.s(10)).fill(on ? Theme.accent.opacity(0.3) : Color.primary.opacity(0.08)))
                 .overlay(RoundedRectangle(cornerRadius: square ? 0 : Theme.s(10)).strokeBorder(on ? Theme.accent : .clear))
         }
         .buttonStyle(.plain)
-        .help(f == .original ? "Keep the original video, no re-encoding" : "Re-encode as \(f.label)")
     }
 }
 
@@ -852,6 +983,8 @@ func timeAgo(_ date: Date, now: Date = Date()) -> String {
 /// Lays its views out left to right, wrapping onto new lines when the row is full (the trimmer's sound chips).
 struct FlowLayout: Layout {
     var spacing: CGFloat
+    /// The gap between items on a line, when it isn't `spacing`.
+    var across: CGFloat? = nil
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
@@ -874,11 +1007,11 @@ struct FlowLayout: Layout {
         var rows = [Row(y: 0)]
         for (i, view) in subviews.enumerated() {
             let size = view.sizeThatFits(.unspecified)
-            if rows[rows.count - 1].width > 0, rows[rows.count - 1].width + spacing + size.width > width {
+            if rows[rows.count - 1].width > 0, rows[rows.count - 1].width + (across ?? spacing) + size.width > width {
                 let last = rows[rows.count - 1]
                 rows.append(Row(y: last.y + last.height + spacing))
             }
-            let x = rows[rows.count - 1].width == 0 ? 0 : rows[rows.count - 1].width + spacing
+            let x = rows[rows.count - 1].width == 0 ? 0 : rows[rows.count - 1].width + (across ?? spacing)
             rows[rows.count - 1].items.append((i, x))
             rows[rows.count - 1].width = x + size.width
             rows[rows.count - 1].height = max(rows[rows.count - 1].height, size.height)
@@ -894,7 +1027,8 @@ struct GameFilter: View {
     @Environment(\.squareChrome) private var square
 
     var body: some View {
-        let choices: [(String?, String)] = [(nil, "All")] + lib.games.map { ($0, $0) } + (lib.hasOther ? [(ClipLibrary.other, "Other")] : [])
+        let choices: [(String?, String)] = [(nil, "All")] + (lib.favorites.isEmpty ? [] : [(ClipLibrary.favoritesOnly, "★ Favourites")])
+            + lib.games.map { ($0, $0) } + (lib.hasOther ? [(ClipLibrary.other, "Other")] : [])
         if choices.count > 2 || lib.gameFilter != nil {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
@@ -915,7 +1049,37 @@ struct GameFilter: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(value == nil ? "Clips from every game" : value == ClipLibrary.other ? "Clips not from a game" : "Only \(label) clips")
+        .help(value == nil ? "Clips from every game" : value == ClipLibrary.other ? "Clips not from a game"
+              : value == ClipLibrary.favoritesOnly ? "Starred clips" : "Only \(label) clips")
+    }
+}
+
+/// Stars a clip.
+struct StarButton: View {
+    let item: ClipItem
+    var size: CGFloat = 12
+    @ObservedObject private var lib = ClipLibrary.shared
+
+    var body: some View {
+        let on = lib.favorites.contains(item.url)
+        Button { lib.toggleFavorite(item) } label: {
+            Image(systemName: on ? "star.fill" : "star").font(.system(size: size, weight: .semibold))
+                .foregroundStyle(on ? Color.yellow : Color.secondary).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(on ? "Remove from favourites" : "Favourite: auto-cleanup and Free up space leave it alone")
+    }
+}
+
+/// The star on a favourite's thumbnail.
+struct FavoriteBadge: View {
+    let url: URL
+    @ObservedObject private var lib = ClipLibrary.shared
+    var body: some View {
+        if lib.favorites.contains(url) {
+            Image(systemName: "star.fill").font(.system(size: 9, weight: .bold)).foregroundStyle(.yellow)
+                .padding(3).background(Circle().fill(.black.opacity(0.6))).padding(3)
+        }
     }
 }
 

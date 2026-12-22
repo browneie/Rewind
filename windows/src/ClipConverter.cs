@@ -44,17 +44,19 @@ static class ClipConverter
         ClipTrimmer.OutputPath(source, (whole ? format.Label() : $"trimmed, {format.Label()}") + (sound ? "" : ", no sound"));
 
     public static Task<double> ConvertAsync(string source, double start, double end, ExportFormat format, int quality, string dest,
-                                            Action<double> progress, int[]? audio = null, IReadOnlyDictionary<int, int>? volumes = null) =>
-        Task.Run(() => Convert(source, start, end, format, quality, dest, progress, audio: audio, volumes: volumes));
+                                            Action<double> progress, int[]? audio = null, IReadOnlyDictionary<int, int>? volumes = null,
+                                            InputTrack? inputs = null) =>
+        Task.Run(() => Convert(source, start, end, format, quality, dest, progress, audio: audio, volumes: volumes, inputs: inputs));
 
     /// `start` and `end` are in seconds of the clip as it's shown (edit lists applied). Returns the new length.
     /// At 100 ("original") a clip already in `format` is cut without re-encoding, exactly like Trim.
     /// With `bitrate` (bits per second), `quality` is ignored and the video is encoded at that bitrate
     /// (for fitting a size limit, see ClipSharer).
     /// `audio`: which sound tracks to keep, as from ClipAudio.Choose (null keeps them all).
+    /// `inputs`: keys and clicks to draw on the video.
     public static double Convert(string source, double start, double end, ExportFormat format, int quality, string dest,
                                  Action<double> progress, int? bitrate = null, int[]? audio = null,
-                                 IReadOnlyDictionary<int, int>? volumes = null)
+                                 IReadOnlyDictionary<int, int>? volumes = null, InputTrack? inputs = null)
     {
         var codec = format.Codec() ?? throw new RewindException("Nothing to convert to.");
         var r = Mp4Reader.Open(source);
@@ -62,7 +64,7 @@ static class ClipConverter
         if (v.Count == 0) throw new RewindException("This clip's video can't be read.");
         end = Math.Min(end, v.PresentedDuration);
         if (end <= start) throw new RewindException("Choose a part to keep first.");
-        if (quality >= 100 && bitrate == null && v.Codec == codec)
+        if (quality >= 100 && bitrate == null && v.Codec == codec && inputs == null)
         {
             double len = ClipTrimmer.Trim(source, start, end, dest, audio, volumes);
             progress(1);
@@ -75,13 +77,7 @@ static class ClipConverter
         double sourceBps = v.Sizes.Sum(x => (long)x) * 8 / Math.Max(v.MediaDuration, 0.001);
         int rate = bitrate is { } fixedRate ? Math.Max(fixedRate, 100_000) : TargetBitrate(sourceBps, v.Codec, codec, quality);
 
-        // f: the frame on screen at `start`; e: one past the last frame kept.
-        int f = 0;
-        while (f + 1 < v.Count && v.Presented(f + 1) <= start + 1e-4) f++;
-        int e = f + 1;
-        while (e < v.Count && v.Presented(e) < end - 1e-4) e++;
-        int k = 0; // the keyframe decoding has to start from
-        for (int i = 0; i <= f; i++) if (v.IsSync(i)) k = i;
+        var (k, f, e) = Span(v, start, end);
         double shownFrom = v.Presented(f), length = Math.Min(end, v.Presented(e - 1) + 1.0 / fps) - shownFrom;
         double Raw(int i) => (v.Dts[i] - v.Dts[0]) / (double)v.Timescale;
 
@@ -113,7 +109,15 @@ static class ClipConverter
                     }, tuning, realtime: false);
                     try
                     {
-                        Decode(gpu, source, v, Raw, k, f, e, shownFrom, length, enc, progress);
+                        using var painter = inputs == null ? null : new InputPainter(gpu, inputs, v.Width, v.Height);
+                        Decode(gpu, source, v, Raw, k, f, e, shownFrom, length, (nv12, i, shown) =>
+                        {
+                            painter?.Paint(nv12, v.Presented(i));
+                            WaitFor(() => enc.Pending <= 3);
+                            enc.Encode(nv12, (long)Math.Round(shown * Clock.Second));
+                        }, progress);
+                        WaitFor(() => enc.Pending == 0, timeoutMs: 5000);
+                        if (enc.Dropped > 0) throw new RewindException($"The encoder dropped {enc.Dropped} frames.");
                     }
                     finally { enc.Dispose(); }
                     config = enc.Config;
@@ -171,9 +175,72 @@ static class ClipConverter
         }
     }
 
-    /// Decodes frames f..e-1 on the graphics card and hands them to the encoder, timed from `shownFrom`.
+    /// F: the frame on screen at `start`; E: one past the last frame kept; K: the keyframe decoding has to start from.
+    static (int K, int F, int E) Span(Mp4Reader.Track v, double start, double end)
+    {
+        int f = 0;
+        while (f + 1 < v.Count && v.Presented(f + 1) <= start + 1e-4) f++;
+        int e = f + 1;
+        while (e < v.Count && v.Presented(e) < end - 1e-4) e++;
+        int k = 0;
+        for (int i = 0; i <= f; i++) if (v.IsSync(i)) k = i;
+        return (k, f, e);
+    }
+
+    /// Goes through a clip's frames from `start` to `end` as pictures: when each appears, when the next one does, and a
+    /// way to get it (only as slow as the frames that are asked for).
+    public static void ReadFrames(string source, double start, double end, Action<double, double, Func<System.Windows.Media.Imaging.BitmapSource>> each)
+    {
+        var v = Mp4Reader.Open(source).Video ?? throw new RewindException("This clip has no video.");
+        if (v.Count == 0) throw new RewindException("This clip's video can't be read.");
+        var (k, f, e) = Span(v, start, end);
+        using var gpu = Gpu.Create();
+        using var staging = gpu.Device.CreateTexture2D(new Texture2DDescription
+        {
+            Width = (uint)v.Width, Height = (uint)v.Height, MipLevels = 1, ArraySize = 1, Format = Vortice.DXGI.Format.NV12,
+            SampleDescription = new Vortice.DXGI.SampleDescription(1, 0), Usage = ResourceUsage.Staging, CPUAccessFlags = CpuAccessFlags.Read,
+        });
+        Decode(gpu, source, v, i => (v.Dts[i] - v.Dts[0]) / (double)v.Timescale, k, f, e, v.Presented(f), end - start, (nv12, i, _) =>
+        {
+            using (nv12) each(v.Presented(i), i + 1 < v.Count ? Math.Min(v.Presented(i + 1), end) : end, () => Picture(gpu, nv12, staging, v.Width, v.Height));
+        }, _ => { });
+    }
+
+    /// A decoded frame as a WPF picture: BT.709, video levels, like everything Rewind records.
+    static unsafe System.Windows.Media.Imaging.BitmapSource Picture(Gpu gpu, IMFSample nv12, ID3D11Texture2D staging, int w, int h)
+    {
+        using (var buffer = nv12.GetBufferByIndex(0))
+        using (var dxgi = buffer.QueryInterface<IMFDXGIBuffer>())
+        using (var tex = new ID3D11Texture2D(dxgi.GetResource(typeof(ID3D11Texture2D).GUID)))
+            gpu.Context.CopySubresourceRegion(staging, 0, 0, 0, 0, tex, dxgi.SubresourceIndex, null);
+        var px = new byte[w * h * 4];
+        var map = gpu.Context.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
+        try
+        {
+            byte* top = (byte*)map.DataPointer;
+            long pitch = map.RowPitch;
+            for (int y = 0; y < h; y++)
+            {
+                byte* luma = top + y * pitch, chroma = top + (h + y / 2) * pitch;
+                for (int x = 0; x < w; x++)
+                {
+                    int l = 1192 * (luma[x] - 16), u = chroma[x & ~1] - 128, c = chroma[x | 1] - 128, o = (y * w + x) * 4; // ×1024
+                    px[o] = (byte)Math.Clamp(l + 2166 * u + 512 >> 10, 0, 255);
+                    px[o + 1] = (byte)Math.Clamp(l - 218 * u - 546 * c + 512 >> 10, 0, 255);
+                    px[o + 2] = (byte)Math.Clamp(l + 1836 * c + 512 >> 10, 0, 255);
+                }
+            }
+        }
+        finally { gpu.Context.Unmap(staging, 0); }
+        var bmp = System.Windows.Media.Imaging.BitmapSource.Create(w, h, 96, 96, System.Windows.Media.PixelFormats.Bgr32, null, px, w * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    /// Decodes frames f..e-1 on the graphics card and hands them to `each` (which owns them) with their number and time
+    /// since `shownFrom`.
     static void Decode(Gpu gpu, string source, Mp4Reader.Track v, Func<int, double> raw, int k, int f, int e,
-                       double shownFrom, double length, VideoEncoder enc, Action<double> progress)
+                       double shownFrom, double length, Action<IMFSample, int, double> each, Action<double> progress)
     {
         using var attrs = MediaFactory.MFCreateAttributes(3);
         attrs.Set(SourceReaderAttributeKeys.D3DManager, gpu.Manager);
@@ -194,7 +261,7 @@ static class ClipConverter
         bool seeked = k == 0;
         double lastReport = -1;
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        double readMs = 0, copyMs = 0, waitMs = 0, encodeMs = 0; int n = 0;
+        double readMs = 0, copyMs = 0, useMs = 0; int n = 0;
         while (true)
         {
             double t0 = watch.Elapsed.TotalMilliseconds;
@@ -224,18 +291,14 @@ static class ClipConverter
             double t1 = watch.Elapsed.TotalMilliseconds;
             var nv12 = copier.Copy(sample) ?? throw new RewindException("Couldn't copy a decoded frame.");
             double t2 = watch.Elapsed.TotalMilliseconds;
-            WaitFor(() => enc.Pending <= 3);
-            double t3 = watch.Elapsed.TotalMilliseconds;
-            enc.Encode(nv12, (long)Math.Round(shown * Clock.Second));
-            copyMs += t2 - t1; waitMs += t3 - t2; encodeMs += watch.Elapsed.TotalMilliseconds - t3; n++;
+            each(nv12, i, shown);
+            copyMs += t2 - t1; useMs += watch.Elapsed.TotalMilliseconds - t2; n++;
             double p = Math.Clamp(shown / Math.Max(length, 0.001), 0, 0.99);
             if (p - lastReport >= 0.01) { lastReport = p; progress(p); }
             if (i == e - 1) break;
         }
-        WaitFor(() => enc.Pending == 0, timeoutMs: 5000);
         if (Environment.GetEnvironmentVariable("REWIND_CONVERT_DEBUG") == "1")
-            Console.WriteLine($"{n} frames: read {readMs:F0} ms, copy {copyMs:F0} ms, wait for encoder {waitMs:F0} ms, encode call {encodeMs:F0} ms, total {watch.ElapsedMilliseconds} ms");
-        if (enc.Dropped > 0) throw new RewindException($"The encoder dropped {enc.Dropped} frames.");
+            Console.WriteLine($"{n} frames: read {readMs:F0} ms, copy {copyMs:F0} ms, use {useMs:F0} ms, total {watch.ElapsedMilliseconds} ms");
     }
 
     /// Waits without Thread.Sleep(1), which sleeps ~15 ms on Windows and would cap conversion near 60 fps.

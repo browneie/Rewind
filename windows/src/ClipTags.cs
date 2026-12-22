@@ -6,6 +6,8 @@ namespace Rewind;
 static class ClipTags
 {
     public const string Game = "rewind.game", Kind = "rewind.kind", Shrunk = "rewind.shrunk";
+    /// "1" on favourites (kept by auto-cleanup and Free up space), and the keys pressed during the clip (InputTrack).
+    public const string Favorite = "rewind.favorite", Inputs = "rewind.inputs";
 
     public static string? Get(string path, string key)
     {
@@ -30,6 +32,11 @@ static class ClipTags
         catch (Exception e) { Log.Error($"clip note {key}", e); }
     }
 
-    /// A trimmed or converted copy keeps its source's game.
-    public static void Copy(string from, string to) => Set(to, Game, Get(from, Game));
+    /// A trimmed or converted copy keeps its source's game, and the keys pressed in `part` (seconds) if they weren't
+    /// drawn on it.
+    public static void Copy(string from, string to, (double Start, double End)? part = null)
+    {
+        Set(to, Game, Get(from, Game));
+        if (part is { } p && InputTrack.Parse(Get(from, Inputs))?.Part(p.Start, p.End) is { } keys) Set(to, Inputs, keys.Text);
+    }
 }

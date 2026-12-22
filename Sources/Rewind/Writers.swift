@@ -104,6 +104,11 @@ final class LiveRecorder: @unchecked Sendable {
     private var lastPTS: CMTime = .invalid
     private var finished = false
     private var failure: Error?
+    /// The first and last frame's times on the capture clock.
+    var span: (start: Double, end: Double)? {
+        lock.lock(); defer { lock.unlock() }
+        return startPTS.isValid && lastPTS.isValid ? (startPTS.seconds, lastPTS.seconds) : nil
+    }
 
     init(url: URL, tracks: Set<AudioTrack>, knownFormats: [AudioTrack: CMFormatDescription] = [:], soundName: String = SoundNames.all) {
         self.url = url

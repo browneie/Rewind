@@ -26,6 +26,22 @@ static class OverlayController
     /// Shows the overlay with Settings open (the tray menu's Settings… and hotkey warnings come here).
     public static void ShowSettings(SettingsPage page = SettingsPage.Video) => Open(w => w.OpenSettings(page));
 
+    /// Shows a finished game's clips on top of the layout.
+    public static void ShowRecap(Recap recap) => Open(w => w.ShowRecap(recap));
+
+    /// Drags a clip's file out. The overlay covers the whole screen, so it turns invisible and lets the drop through to
+    /// what's underneath; dropped somewhere, it closes, let go over nothing, it comes back.
+    public static void DragOut(DependencyObject from, string path)
+    {
+        var w = window;
+        w?.LetThrough(true);
+        var result = DragDropEffects.None;
+        try { result = DragDrop.DoDragDrop(from, new DataObject(DataFormats.FileDrop, new[] { path }), DragDropEffects.Copy); }
+        catch (Exception e) { Log.Error("drag out", e); }
+        if (result != DragDropEffects.None) Hide();
+        else w?.LetThrough(false);
+    }
+
     static void Open(Action<OverlayWindow> then)
     {
         if (window == null) ClipLibrary.SetShowAll(false, refresh: false); // each opening starts at the player
@@ -165,6 +181,36 @@ sealed class OverlayWindow : Window
         Refresh();
     }
 
+    Grid? recapHost;
+
+    public void ShowRecap(Recap recap)
+    {
+        CloseRecap();
+        var shade = new Border { Background = Theme.Brush(Colors.Black, 0.6) };
+        shade.MouseLeftButtonDown += (_, e) => { e.Handled = true; CloseRecap(); };
+        recapHost = new Grid();
+        recapHost.Children.Add(shade);
+        recapHost.Children.Add(new RecapView(recap, screen.Height * 0.8, CloseRecap, clip => { CloseRecap(); ShowClip(clip.FilePath); }));
+        root.Children.Insert(root.Children.IndexOf(layoutHost) + 1, recapHost);
+        foreach (var clip in recap.Clips) ClipLibrary.LoadSoon(clip);
+    }
+
+    void CloseRecap()
+    {
+        if (recapHost != null) root.Children.Remove(recapHost);
+        recapHost = null;
+    }
+
+    /// Invisible and click-through while a clip is being dragged out.
+    public void LetThrough(bool on)
+    {
+        const long WS_EX_TRANSPARENT = 0x20;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        long style = Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE).ToInt64();
+        Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, new IntPtr(on ? style | WS_EX_TRANSPARENT : style & ~WS_EX_TRANSPARENT));
+        root.Opacity = on ? 0 : 1;
+    }
+
     /// Settings changed from inside the overlay: dimming shows at once; a new layout or look when Settings close.
     void OnSetting(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
@@ -259,14 +305,16 @@ sealed class OverlayWindow : Window
             if (e.OriginalSource is DependencyObject o && FindParent<ComboBox>(o) is { IsDropDownOpen: true }) return;
             if (e.OriginalSource is ComboBoxItem) return;
             e.Handled = true;
+            if (recapHost != null) { CloseRecap(); return; }
             if (allClips && settingsPage == null) { ShowAllClips(false); return; }
             close();
             return;
         }
-        if (settingsPage != null || pane == null || Keyboard.Modifiers != ModifierKeys.None) return;
+        if (recapHost != null || settingsPage != null || pane == null || Keyboard.Modifiers != ModifierKeys.None) return;
         if (pane.IsTrimming)
         {
             if (e.Key == Key.Enter) { e.Handled = true; pane.ConfirmTrim(); }
+            else if (e.Key == Key.Space) { e.Handled = true; pane.TogglePlay(); }
             return;
         }
         if (pane.Item?.IsVideo != true) return;

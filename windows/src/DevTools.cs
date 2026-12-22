@@ -73,7 +73,7 @@ static class DevTools
                     row.ShowSounds(new()
                     {
                         new("Valorant", 2, true, false), new("Discord", 3, true, false), new("Spotify", 4, false, false), new(SoundNames.Mic, 1, true, true),
-                    });
+                    }, hasKeys: true);
                     row.ShowChoices();
                     var title = Theme.Text(name, 9.5, FontWeights.SemiBold, pal.MutedBrush);
                     title.Margin = new Thickness(0, 0, 0, Theme.S(8));

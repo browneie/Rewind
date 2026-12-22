@@ -130,6 +130,9 @@ sealed class LiveRecorder
         if (!queue.IsAddingCompleted) try { queue.Add((chunk, app)); } catch (InvalidOperationException) { }
     }
 
+    /// The first and last frame's times on the capture clock, once it's finished.
+    public (double Start, double End)? Span => mp4 == null ? null : (Clock.Seconds(start), Clock.Seconds(lastPts));
+
     public Task<double> FinishAsync()
     {
         queue.CompleteAdding();

@@ -21,7 +21,7 @@ enum VideoCodec: String, CaseIterable, Identifiable {
     var short: String { self == .h264 ? "H.264" : "HEVC" }
 }
 
-enum Quality: String, CaseIterable, Identifiable {
+enum Quality: String, CaseIterable, Identifiable, Codable {
     case medium, high, veryHigh, ultra, custom
     var id: String { rawValue }
     var label: String {
@@ -44,7 +44,7 @@ enum Quality: String, CaseIterable, Identifiable {
     static let customMbpsRange = 1...150
 }
 
-enum Resolution: Int, CaseIterable, Identifiable {
+enum Resolution: Int, CaseIterable, Identifiable, Codable {
     case native = 0, p2160 = 2160, p1440 = 1440, p1080 = 1080, p720 = 720
     var id: Int { rawValue }
     var label: String { self == .native ? "Native" : "\(rawValue)p" }
@@ -64,6 +64,14 @@ enum AudioTrack: Hashable, Comparable, Sendable {
         case .app(let name): name
         }
     }
+}
+
+/// A game's own video settings (Settings → Video → Settings per game).
+struct GameSettings: Codable, Equatable {
+    var name: String
+    var fps: Int
+    var quality: Quality
+    var resolution: Resolution
 }
 
 struct CaptureSignature: Equatable {
@@ -237,6 +245,7 @@ final class Settings: ObservableObject {
         static let shareLimit = "shareLimitMB", shareCustom = "shareLimitCustom"
         static let autoUpdate = "checkForUpdates", customFps = "customFps"
         static let layout = "overlayLayout", appearance = "overlayAppearance", accent = "accentColor", dim = "overlayDim", showHotkeys = "showHotkeys"
+        static let inputs = "recordInputs", recap = "sessionRecap", phone = "phoneAccess", phoneKey = "phoneKey", games = "gameSettings"
     }
 
     @Published var displayID: UInt32 { didSet { d.set(Int(displayID), forKey: K.display) } }
@@ -279,6 +288,18 @@ final class Settings: ObservableObject {
     /// Check GitHub for a newer version when Rewind starts.
     @Published var checkForUpdates: Bool { didSet { d.set(checkForUpdates, forKey: K.autoUpdate) } }
 
+    /// Note keys and clicks while a game is in front (InputRecorder).
+    @Published var recordInputs: Bool { didSet { d.set(recordInputs, forKey: K.inputs) } }
+    /// Offer a game's new clips for review when it closes.
+    @Published var sessionRecap: Bool { didSet { d.set(sessionRecap, forKey: K.recap) } }
+    /// Phone access, and the secret in its address.
+    @Published var phoneAccess: Bool { didSet { d.set(phoneAccess, forKey: K.phone) } }
+    @Published var phoneKey: String { didSet { d.set(phoneKey, forKey: K.phoneKey) } }
+    /// Video settings for some games, by AppTarget key.
+    @Published var gameSettings: [String: GameSettings] { didSet { d.set(try? JSONEncoder().encode(gameSettings), forKey: K.games) } }
+    /// The last of those games to come to the front, until it quits. Not saved.
+    @Published var activeGame = ""
+
     var accentColor: Color {
         get { Color(hex: accentHex) }
         set { if let h = newValue.hexValue, h != accentHex { accentHex = h } }
@@ -292,7 +313,7 @@ final class Settings: ObservableObject {
             K.fps: 60, K.quality: Quality.high.rawValue, K.codec: VideoCodec.h264.rawValue,
             K.resolution: 0, K.cursor: true, K.sysAudio: true, K.mic: false, K.mixMic: true,
             K.replay: 120, K.startReplay: true, K.cleanup: false, K.cleanupDays: 14,
-            K.layout: OverlayLayout.panes.rawValue, K.accent: Int(Theme.defaultAccent), K.dim: 0.6, K.showHotkeys: true, K.playerSize: Theme.defaultPlayerSize, K.customMbps: 20, K.autoUpdate: true, K.shareLimit: 10,
+            K.layout: OverlayLayout.panes.rawValue, K.accent: Int(Theme.defaultAccent), K.dim: 0.6, K.showHotkeys: true, K.playerSize: Theme.defaultPlayerSize, K.customMbps: 20, K.autoUpdate: true, K.shareLimit: 10, K.recap: true,
         ])
         displayID = UInt32(clamping: d.integer(forKey: K.display))
         captureAppID = d.string(forKey: K.appID) ?? ""
@@ -319,6 +340,11 @@ final class Settings: ObservableObject {
         overlayDim = min(max(d.double(forKey: K.dim), 0), 0.9)
         showHotkeys = d.bool(forKey: K.showHotkeys)
         checkForUpdates = d.bool(forKey: K.autoUpdate)
+        recordInputs = d.bool(forKey: K.inputs)
+        sessionRecap = d.bool(forKey: K.recap)
+        phoneAccess = d.bool(forKey: K.phone)
+        phoneKey = d.string(forKey: K.phoneKey) ?? ""
+        gameSettings = d.data(forKey: K.games).flatMap { try? JSONDecoder().decode([String: GameSettings].self, from: $0) } ?? [:]
         customMbps = min(max(d.integer(forKey: K.customMbps), Quality.customMbpsRange.lowerBound), Quality.customMbpsRange.upperBound)
         playerSize = min(max(d.double(forKey: K.playerSize), Theme.playerSizeRange.lowerBound), Theme.playerSizeRange.upperBound)
         outputDirectory = d.string(forKey: K.output).map { URL(fileURLWithPath: $0) }
@@ -353,8 +379,9 @@ final class Settings: ObservableObject {
     }
 
     var captureSignature: CaptureSignature {
-        CaptureSignature(displayID: displayID, appID: captureAppID, appName: captureAppName,
-                         appRunning: !captureAppID.isEmpty && AppTarget.isRunning(captureAppID), fps: min(max(fps, Settings.fpsRange.lowerBound), Settings.fpsRange.upperBound), quality: quality, customMbps: customMbps, codec: codec, resolution: resolution,
+        let game = gameSettings[activeGame]
+        return CaptureSignature(displayID: displayID, appID: captureAppID, appName: captureAppName,
+                         appRunning: !captureAppID.isEmpty && AppTarget.isRunning(captureAppID), fps: min(max(game?.fps ?? fps, Settings.fpsRange.lowerBound), Settings.fpsRange.upperBound), quality: game?.quality ?? quality, customMbps: customMbps, codec: codec, resolution: game?.resolution ?? resolution,
                          showCursor: showCursor, systemAudio: systemAudio, microphone: microphone)
     }
 }

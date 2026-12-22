@@ -2,7 +2,7 @@ import AVFoundation
 
 /// What Trim saves: the original stream (no re-encode) or a new encode in another codec.
 enum ExportFormat: String, CaseIterable, Identifiable {
-    case original, h264, hevc
+    case original, h264, hevc, gif
     var id: String { rawValue }
 
     var label: String {
@@ -10,12 +10,13 @@ enum ExportFormat: String, CaseIterable, Identifiable {
         case .original: "Original"
         case .h264: "H.264"
         case .hevc: "HEVC"
+        case .gif: "GIF"
         }
     }
 
     var codecType: AVVideoCodecType? {
         switch self {
-        case .original: nil
+        case .original, .gif: nil
         case .h264: .h264
         case .hevc: .hevc
         }
@@ -51,8 +52,9 @@ enum ClipConverter {
     /// With `bitrate` (bits per second), `quality` is ignored: the video is encoded at that average bitrate and
     /// scaled down when it's too low for the clip's size (for fitting a size limit, see ClipSharer).
     /// `audio`: which sound tracks to keep (indexes; nil keeps every one, with their names).
+    /// `inputs`: keys and clicks to draw on the video.
     static func convert(_ source: URL, range: CMTimeRange, format: ExportFormat, quality: Int, to dest: URL,
-                        bitrate: Int? = nil, audio: [Int]? = nil, progress: @escaping @MainActor (Double) -> Void) async throws {
+                        bitrate: Int? = nil, audio: [Int]? = nil, inputs: InputTrack? = nil, progress: @escaping @MainActor (Double) -> Void) async throws {
         guard let codec = format.codecType else { throw RewindError("Nothing to convert to.") }
         let asset = AVURLAsset(url: source)
         guard let vTrack = try await asset.loadTracks(withMediaType: .video).first else {
@@ -67,7 +69,7 @@ enum ClipConverter {
         let fps = try await vTrack.load(.nominalFrameRate)
         let sourceBitrate = try await vTrack.load(.estimatedDataRate)
 
-        if quality >= 100, bitrate == nil, audio == nil {
+        if quality >= 100, bitrate == nil, audio == nil, inputs == nil {
             let subtype = try await vTrack.load(.formatDescriptions).first.map { CMFormatDescriptionGetMediaSubType($0) }
             let same = switch codec {
             case .h264: subtype == kCMVideoCodecType_H264
@@ -149,6 +151,7 @@ enum ClipConverter {
         writer.startSession(atSourceTime: range.start)
 
         let total = max(range.duration.seconds, 0.001), start = range.start.seconds
+        let painter = inputs.map(InputPainter.init)
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             let group = DispatchGroup()
             for (i, job) in jobs.enumerated() {
@@ -159,7 +162,11 @@ enum ClipConverter {
                 input.requestMediaDataWhenReady(on: DispatchQueue(label: "rewind.convert.\(i)")) {
                     guard !finished else { return }
                     while input.isReadyForMoreMediaData {
-                        guard let sample = output.copyNextSampleBuffer(), writer.status == .writing, input.append(sample) else {
+                        var next = output.copyNextSampleBuffer()
+                        if isVideo, let painter, let s = next, let frame = s.imageBuffer {
+                            next = painter.paint(frame, at: s.presentationTimeStamp.seconds).flatMap { s.with(image: $0) }
+                        }
+                        guard let sample = next, writer.status == .writing, input.append(sample) else {
                             finished = true
                             input.markAsFinished()
                             group.leave()
@@ -193,5 +200,17 @@ enum ClipConverter {
             h = (h * s / 2).rounded() * 2
         }
         return CGSize(width: w, height: h)
+    }
+}
+
+extension CMSampleBuffer {
+    /// The same moment with another picture.
+    func with(image: CVPixelBuffer) -> CMSampleBuffer? {
+        var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: presentationTimeStamp, decodeTimeStamp: .invalid)
+        var format: CMFormatDescription?, out: CMSampleBuffer?
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &format)
+        guard let format else { return nil }
+        CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: image, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &out)
+        return out
     }
 }

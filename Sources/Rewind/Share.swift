@@ -108,7 +108,7 @@ final class ClipSharer: ObservableObject {
 
     /// The file itself, the way Finder's Copy puts it there, so apps that take files (Discord, Messages, Slack,
     /// browsers) attach it on paste.
-    private static func putOnClipboard(_ url: URL) {
+    static func putOnClipboard(_ url: URL) {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.writeObjects([url as NSURL])

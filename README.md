@@ -16,7 +16,12 @@ A ShadowPlay-style screen recorder for macOS. Rewind keeps the last few minutes 
 - **Hardware encoding**: H.264 or HEVC on the Apple media engine, at up to 240 fps. Light on the CPU and GPU while you play.
 - **Audio**: system sound and/or your mic, mixed into one track or kept as separate tracks.
 - **Overlay** (⌥Z): works over fullscreen games. You can play, trim, convert and delete clips right in the overlay, and change every setting there too. It has four layouts.
-- **Trim and convert**: cut a clip and save it as H.264 or HEVC, at any quality from "much smaller file" to "original".
+- **Trim and convert**: cut a clip and save it as H.264 or HEVC, at any quality from "much smaller file" to "original", or as a short GIF. You hear the sounds you've picked at their volumes while you trim.
+- **Session recap**: when a game closes, Rewind offers the clips you saved in it to keep or delete.
+- **Keys and clicks** (Settings → Video): draw the keys you pressed on a clip when you trim it. Only a few game keys and the mouse buttons are looked at, only while a game is in front.
+- **Favourites**, **Undo** for deletes, **Save frame**, and dragging clips straight out of the overlay.
+- **Settings per game**: another resolution, frame rate or quality while a game is open.
+- **Phone access** (Settings → General): scan a QR code to watch and download your clips on a phone on the same Wi-Fi. Off by default; the page is read-only and its address holds a random key.
 - **Copy to share**: one click puts a clip on the clipboard, ready to paste into Discord. Clips over your upload limit (Settings → Saving) are shrunk to fit first.
 - **Automatic updates and cleanup**: updates install with one click, and Rewind can move old clips to the Trash for you (off by default).
 

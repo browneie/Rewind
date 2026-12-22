@@ -11,6 +11,10 @@ enum ClipTags {
         case kind = "local.rewind.kind"
         /// Set once Free up space has shrunk a clip (or found it couldn't be made much smaller).
         case shrunk = "local.rewind.shrunk"
+        /// "1" on favourites: kept by auto-cleanup and Free up space.
+        case favorite = "local.rewind.favorite"
+        /// The keys and clicks pressed during the clip (see InputLog).
+        case inputs = "local.rewind.inputs"
     }
 
     static func get(_ url: URL, _ key: Key) -> String? {
@@ -36,8 +40,10 @@ enum ClipTags {
         }
     }
 
-    /// A trimmed or converted copy keeps its source's game.
-    static func copy(from source: URL, to dest: URL) {
+    /// A trimmed or converted copy keeps its source's game, and the keys pressed in `range` (seconds) if they
+    /// weren't drawn on it.
+    static func copy(from source: URL, to dest: URL, inputs range: ClosedRange<Double>? = nil) {
         set(dest, .game, get(source, .game))
+        if let range { set(dest, .inputs, get(source, .inputs).flatMap(InputTrack.init)?.part(from: range.lowerBound, to: range.upperBound)?.text) }
     }
 }

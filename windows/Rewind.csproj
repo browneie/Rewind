@@ -43,6 +43,7 @@
 
   <ItemGroup>
     <Resource Include="Assets\Rewind.ico" />
+    <EmbeddedResource Include="..\Resources\phone.html" LogicalName="phone.html" />
   </ItemGroup>
 
 </Project>

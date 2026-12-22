@@ -21,6 +21,7 @@ cp "$BIN" "$APP/Contents/MacOS/Rewind"
 strip -S -x "$APP/Contents/MacOS/Rewind" # drop debug symbols, which also hold build paths
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp Resources/phone.html "$APP/Contents/Resources/phone.html"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 codesign --force --sign "$IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"

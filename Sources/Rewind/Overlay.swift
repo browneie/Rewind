@@ -14,6 +14,8 @@ final class OverlayState: ObservableObject {
     @Published var open = false
     /// The settings page showing, or nil for the clips.
     @Published var settings: SettingsPage?
+    /// The session recap showing on top of the layout.
+    @Published var recap: Recap?
     /// A hotkey field is listening, so the overlay leaves keys (Esc) alone.
     var capturingKeys = false
     static let slide = Animation.easeInOut(duration: 0.3)
@@ -40,6 +42,7 @@ final class OverlayController {
     func show(preview url: URL? = nil) {
         if let url { ClipPreview.shared.open(url: url); OverlayState.shared.settings = nil }
         ClipLibrary.shared.refresh()
+        defer { Controller.shared.updateInputs() }
         guard panel == nil else { return }
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main!
         let p = OverlayPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
@@ -69,6 +72,10 @@ final class OverlayController {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             let preview = ClipPreview.shared, state = OverlayState.shared
             if state.capturingKeys { return e }
+            if state.recap != nil {
+                if e.keyCode == 53 { state.recap = nil }
+                return nil
+            }
             if state.settings != nil {
                 if e.keyCode == 53 { withAnimation(.easeOut(duration: 0.15)) { state.settings = nil }; return nil } // Esc: back to clips
                 return e
@@ -88,9 +95,25 @@ final class OverlayController {
         }
     }
 
+    /// A clip is being dragged out: the overlay turns invisible and lets the drop through to what's underneath.
+    func beginDragOut() {
+        ClipPreview.shared.player.pause()
+        panel?.ignoresMouseEvents = true
+        panel?.animator().alphaValue = 0
+    }
+
+    /// Dropped somewhere: close. Let go over nothing: come back.
+    func endDragOut(dropped: Bool) {
+        if dropped { hide(); return }
+        panel?.ignoresMouseEvents = false
+        panel?.animator().alphaValue = 1
+    }
+
     func hide() {
         guard let p = panel else { return }
         panel = nil
+        OverlayState.shared.recap = nil
+        Controller.shared.updateInputs()
         if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
         if let o = switchObserver { NSWorkspace.shared.notificationCenter.removeObserver(o); switchObserver = nil }
         withAnimation(OverlayState.slide) { OverlayState.shared.open = false }
@@ -129,6 +152,10 @@ struct OverlayView: View {
             if let page = state.settings, s.overlayLayout == .panes {
                 SettingsSheet(page: page, close: close)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if let recap = state.recap {
+                Color.black.opacity(0.6).ignoresSafeArea().onTapGesture { state.recap = nil }
+                RecapView(recap: recap) { state.recap = nil }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .environment(\.colorScheme, .dark)

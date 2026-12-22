@@ -291,6 +291,15 @@ sealed class PointerPainter : IDisposable
         }
     }
 
+    /// A ready-made picture (BGRA) instead of a pointer Windows reported.
+    public void SetPicture(byte[] bgra, int w, int h)
+    {
+        DisposeTextures();
+        width = w;
+        height = h;
+        (color, colorView) = Upload(bgra, w, h);
+    }
+
     /// Draws the pointer with its top-left corner at (x, y) on the target.
     public void Draw(ID3D11RenderTargetView target, int x, int y)
     {

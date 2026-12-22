@@ -64,6 +64,8 @@ sealed class ClipPlayer : IDisposable
         set { if (!disposed) engine.CurrentTime = Math.Clamp(value, 0, Math.Max(Duration, 0)) + offset; }
     }
 
+    public bool Muted { set { if (!disposed) engine.Muted = value; } }
+
     public void Play() { if (!disposed) engine.Play(); }
     public void Pause() { if (!disposed) engine.Pause(); }
     /// Moves `frames` frames from the current one. Media Engine's own FrameStep skips ahead after a seek and

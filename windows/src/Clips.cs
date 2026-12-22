@@ -31,6 +31,7 @@ sealed record ClipItem(string FilePath, DateTime Date)
     public bool IsRenamed => ClipTags.Get(FilePath, ClipTags.Kind) != null;
 
     public bool IsVideo => Kind != Kinds.Screenshot;
+    public bool IsFavorite => ClipTags.Get(FilePath, ClipTags.Favorite) != null;
 
     /// "Replay 22.19.19", "Roblox 16.53.58 (trimmed)": the kind or app, and the time from the file name.
     public string DisplayName
@@ -77,6 +78,9 @@ static class ClipLibrary
     public static List<ClipItem> Items { get; private set; } = new();
     /// Every clip (of the chosen game) instead of the newest few: the Sidebar's "View all".
     public static bool ShowAll { get; private set; }
+    /// The starred clips' paths, for badges and the filter.
+    public static HashSet<string> Favorites { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
+    public const string FavoritesOnly = "\0favorites";
     /// How many clips there are (of the chosen game), shown or not.
     public static int Total { get; private set; }
 
@@ -167,15 +171,16 @@ static class ClipLibrary
         // Shell thumbnails want an STA thread.
         var t = new Thread(() =>
         {
-            var (found, games, other, total) = Scan(dir, busy, prefixes, filter, limit);
+            var (found, games, other, total, favorites) = Scan(dir, busy, prefixes, filter, limit);
             ui.BeginInvoke(() =>
             {
                 if (gen != generation) return;
                 Items = found;
                 Total = total;
+                Favorites = favorites;
                 Games = games;
                 HasOther = other;
-                if (GameFilter is { } g && g != Other && !games.Contains(g)) { GameFilter = null; Refresh(); return; } // its last clip is gone
+                if (GameFilter is { } g && g != Other && (g == FavoritesOnly ? favorites.Count == 0 : !games.Contains(g))) { GameFilter = null; Refresh(); return; } // its last clip is gone
                 Changed?.Invoke();
             });
             foreach (var item in found)
@@ -203,7 +208,7 @@ static class ClipLibrary
     public static void LoadNow(string dir)
     {
         int total;
-        (Items, Games, HasOther, total) = Scan(dir, null, Settings.Shared.AppPrefixes, null, ShowAll ? int.MaxValue : Limit);
+        (Items, Games, HasOther, total, Favorites) = Scan(dir, null, Settings.Shared.AppPrefixes, null, ShowAll ? int.MaxValue : Limit);
         Total = total;
         foreach (var item in Items)
         {
@@ -248,10 +253,10 @@ static class ClipLibrary
     public static List<ClipItem> Recent(string dir, string? busy, IEnumerable<string> prefixes) => Scan(dir, busy, prefixes, null).Items;
 
     /// The newest clips (of one game, with `game`), and every game the folder has clips of.
-    public static (List<ClipItem> Items, List<string> Games, bool HasOther, int Total) Scan(string dir, string? busy, IEnumerable<string> prefixes,
+    public static (List<ClipItem> Items, List<string> Games, bool HasOther, int Total, HashSet<string> Favorites) Scan(string dir, string? busy, IEnumerable<string> prefixes,
                                                                                           string? game, int limit = Limit)
     {
-        if (!Directory.Exists(dir)) return (new(), new(), false, 0);
+        if (!Directory.Exists(dir)) return (new(), new(), false, 0, new());
         var list = prefixes.ToList();
         var all = Directory.EnumerateFiles(dir)
             .Select(p => new FileInfo(p))
@@ -270,8 +275,12 @@ static class ClipLibrary
             if (g == null) other = true;
             else if (!games.Contains(g)) games.Add(g);
         }
-        var shown = (game == null ? all : all.Where(c => game == Other ? gameOf[c] == null : gameOf[c] == game)).ToList();
-        return (shown.Take(limit).ToList(), games, other, shown.Count);
+        var favorites = all.Where(c => c.IsFavorite).Select(c => c.FilePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var shown = (game == null ? all : all.Where(c => game == Other ? gameOf[c] == null
+            : game == FavoritesOnly ? favorites.Contains(c.FilePath) : gameOf[c] == game)).ToList();
+        // View all puts favourites first; the short lists stay newest first, so a new clip is never pushed out.
+        if (limit == int.MaxValue) shown = shown.OrderByDescending(c => favorites.Contains(c.FilePath)).ToList();
+        return (shown.Take(limit).ToList(), games, other, shown.Count, favorites);
     }
 
     static (BitmapSource? thumb, double? duration, (int, int)? size) Load(ClipItem item)
@@ -301,12 +310,54 @@ static class ClipLibrary
         catch { return (null, null, 60, 0); }
     }
 
-    public static void Trash(ClipItem item)
+    /// Loads one clip's thumbnail and details, for views that list clips the gallery isn't showing.
+    public static void LoadSoon(ClipItem item)
     {
-        if (Cleanup.Recycle(item.FilePath))
-            Toast.Show("Moved to the Recycle Bin", System.IO.Path.GetFileName(item.FilePath), Sym.Trash, Theme.Gray);
-        else
-            Toast.Show("Couldn't move to the Recycle Bin", System.IO.Path.GetFileName(item.FilePath), Sym.Error, Theme.Red);
+        if (Thumbs.ContainsKey(item.FilePath)) return;
+        var ui = System.Windows.Application.Current.Dispatcher;
+        var t = new Thread(() =>
+        {
+            var (thumb, duration, size) = Load(item);
+            var codec = CodecOf(item);
+            ui.BeginInvoke(() =>
+            {
+                if (thumb != null) Thumbs[item.FilePath] = thumb;
+                if (codec != null) Codecs[item.FilePath] = codec;
+                if (duration is { } d) Durations[item.FilePath] = d;
+                if (size is { } s) Sizes[item.FilePath] = s;
+                Changed?.Invoke();
+            });
+        }) { IsBackground = true, Name = "Rewind clip" };
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+    }
+
+    public static void ToggleFavorite(ClipItem item)
+    {
+        bool on = !item.IsFavorite;
+        ClipTags.Set(item.FilePath, ClipTags.Favorite, on ? "1" : null);
+        if (on) Favorites.Add(item.FilePath); else Favorites.Remove(item.FilePath);
+        Changed?.Invoke();
+        Refresh();
+    }
+
+    public static void Trash(ClipItem item) => Trash(new List<ClipItem> { item });
+
+    /// Moves clips to the Recycle Bin, with Undo on the notice.
+    public static void Trash(List<ClipItem> items)
+    {
+        var moved = items.Select(i => i.FilePath).Where(Cleanup.Recycle).ToList();
+        if (moved.Count < items.Count)
+            Toast.Show("Couldn't move to the Recycle Bin", System.IO.Path.GetFileName(items.First(i => !moved.Contains(i.FilePath)).FilePath), Sym.Error, Theme.Red);
+        if (moved.Count > 0)
+            Toast.Show("Moved to the Recycle Bin", moved.Count == 1 ? System.IO.Path.GetFileName(moved[0]) : $"{moved.Count} clips", Sym.Trash, Theme.Gray,
+                duration: 8, button: ("Undo", () =>
+                {
+                    int back = moved.Count(Cleanup.Restore);
+                    if (back == moved.Count) Toast.Show(back == 1 ? "Clip restored" : $"{back} clips restored", null, Sym.Replay, Theme.Accent);
+                    else Toast.Show("Couldn't restore everything", "Look for the clips in the Recycle Bin.", Sym.Error, Theme.Red);
+                    Refresh();
+                }));
         Refresh();
     }
 
@@ -323,7 +374,7 @@ static class ClipLibrary
 
     [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
 
-    static BitmapSource? ShellThumbnail(string path, int size)
+    public static BitmapSource? ShellThumbnail(string path, int size)
     {
         try
         {
@@ -351,10 +402,10 @@ static class ClipLibrary
 static class ClipTrimmer
 {
     /// "Replay … (trimmed).mp4", "(HEVC)", "(trimmed, H.264)", or with " 2" etc. if that exists.
-    public static string OutputPath(string source, string label = "trimmed")
+    public static string OutputPath(string source, string label = "trimmed", string? extension = null)
     {
         var dir = Path.GetDirectoryName(source)!;
-        var ext = Path.GetExtension(source) is { Length: > 0 } e ? e : ".mp4";
+        var ext = extension ?? (Path.GetExtension(source) is { Length: > 0 } e ? e : ".mp4");
         var name = Path.GetFileNameWithoutExtension(source);
         var path = Path.Combine(dir, $"{name} ({label}){ext}");
         for (int n = 2; File.Exists(path); n++) path = Path.Combine(dir, $"{name} ({label} {n}){ext}");
@@ -712,6 +763,9 @@ sealed class ClipPane : StackPanel
                 actions.Children.Add(new Chip(MP3Saver.IsBusy(item.FilePath) ? $"{(int)(MP3Saver.Progress * 100)}%" : null, Sym.Music,
                         () => MP3Saver.Save(item.FilePath))
                     { ToolTip = "Save as MP3: the clip's sound, next to it", Margin = new Thickness(Theme.S(8), 0, 0, 0) });
+            if (item.IsVideo)
+                actions.Children.Add(new Chip(null, Sym.Camera, view.SaveFrame) { ToolTip = "Save this frame as a picture", Margin = new Thickness(Theme.S(8), 0, 0, 0) });
+            actions.Children.Add(new Chip(null, Star(item), () => ClipLibrary.ToggleFavorite(item)) { ToolTip = StarTip(item), Margin = new Thickness(Theme.S(8), 0, 0, 0) });
             actions.Children.Add(new Chip(null, Sym.Rename, BeginRename) { ToolTip = "Rename", Margin = new Thickness(Theme.S(8), 0, 0, 0) });
             actions.Children.Add(new Chip(null, Sym.Folder, () => { var path = item.FilePath; close(); Controller.Reveal(path); })
                 { ToolTip = "Show in Explorer", Margin = new Thickness(Theme.S(8), 0, 0, 0) });
@@ -793,6 +847,21 @@ sealed class ClipPane : StackPanel
         ClipLibrary.Trash(item);
     }
 
+    static Sym Star(ClipItem item) => ClipLibrary.Favorites.Contains(item.FilePath) ? Sym.StarFill : Sym.Star;
+    static string StarTip(ClipItem item) => ClipLibrary.Favorites.Contains(item.FilePath) ? "Remove from favourites"
+        : "Favourite: auto-cleanup and Free up space leave it alone";
+
+    /// The star on a favourite's thumbnail.
+    public static void Badge(Grid picture, ClipItem item)
+    {
+        if (!ClipLibrary.Favorites.Contains(item.FilePath)) return;
+        picture.Children.Add(new Border
+        {
+            Width = 16, Height = 16, CornerRadius = new CornerRadius(8), Background = Theme.Brush(Colors.Black, 0.6), Margin = new Thickness(3),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Child = Icons.Make(Sym.StarFill, 9, Brushes.Gold),
+        });
+    }
+
     /// Text-button actions for Console and Sidebar.
     List<FrameworkElement> Links(ClipItem item, Brush brush, bool underline)
     {
@@ -808,6 +877,8 @@ sealed class ClipPane : StackPanel
         if (item.IsVideo)
             list.Add(new TextLink(MP3Saver.ButtonTitle(item.FilePath), brush, 13, () => MP3Saver.Save(item.FilePath), underline,
                 "Save the clip's sound as an MP3, next to it"));
+        if (item.IsVideo && view != null) list.Add(new TextLink("Save frame", brush, 13, view.SaveFrame, underline, "Save this frame as a picture"));
+        list.Add(new TextLink(ClipLibrary.Favorites.Contains(item.FilePath) ? "★ Favourite" : "☆ Favourite", brush, 13, () => ClipLibrary.ToggleFavorite(item), underline, StarTip(item)));
         list.Add(new TextLink("Rename", brush, 13, BeginRename, underline) { IsEnabled = !IsBusy });
         list.Add(new TextLink("Show in Explorer", brush, 13, () => { var path = item.FilePath; close(); Controller.Reveal(path); }, underline));
         var del = new TextLink("Delete", brush, 13, () => Delete(item), underline, "Move to the Recycle Bin");
@@ -870,6 +941,8 @@ sealed class ClipPane : StackPanel
             if (item.IsVideo)
                 right.Children.Add(Square(MP3Saver.IsBusy(item.FilePath) ? $"{(int)(MP3Saver.Progress * 100)}%" : null, Sym.Music,
                     () => MP3Saver.Save(item.FilePath), "Save as MP3: the clip's sound, next to it"));
+            if (item.IsVideo) right.Children.Add(Square(null, Sym.Camera, view.SaveFrame, "Save this frame as a picture"));
+            right.Children.Add(Square(null, Star(item), () => ClipLibrary.ToggleFavorite(item), StarTip(item)));
             right.Children.Add(Square(null, Sym.Rename, BeginRename, "Rename"));
             right.Children.Add(Square(null, Sym.Folder, () => { var path = item.FilePath; close(); Controller.Reveal(path); }, "Show in Explorer"));
             var del = Square(null, Sym.Trash, () => Delete(item), "Move to the Recycle Bin");
@@ -909,10 +982,10 @@ sealed class ClipPane : StackPanel
         var details = Plain(ClipLibrary.Details(item), 12, p.MutedBrush, Theme.Mono);
         details.Margin = new Thickness(0, 3, 0, 0);
         info.Children.Add(details);
-        var links = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        var links = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) }; // wraps when the Sidebar is narrow
         foreach (var l in Links(item, p.MutedBrush, underline: true))
         {
-            if (links.Children.Count > 0) l.Margin = new Thickness(18, 0, 0, 0);
+            l.Margin = new Thickness(0, 0, 18, 4);
             links.Children.Add(l);
         }
         info.Children.Add(links);
@@ -927,6 +1000,7 @@ sealed class ClipPane : StackPanel
         var choices = new List<(string? Value, string Label)> { (null, "All") };
         choices.AddRange(ClipLibrary.Games.Select(g => ((string?)g, g)));
         if (ClipLibrary.HasOther) choices.Add((ClipLibrary.Other, "Other"));
+        if (ClipLibrary.Favorites.Count > 0) choices.Insert(1, (ClipLibrary.FavoritesOnly, "★ Favourites"));
         if (choices.Count <= 2 && ClipLibrary.GameFilter == null) return null;
         var row = new WrapPanel { Margin = new Thickness(0, Theme.S(10), 0, 0) };
         foreach (var (value, label) in choices)
@@ -940,7 +1014,7 @@ sealed class ClipPane : StackPanel
                 BorderBrush = on ? Theme.Brush(Theme.Accent, 0.9) : Brushes.Transparent,
                 Cursor = Cursors.Hand,
                 Child = Theme.Text(label, 10.5, FontWeights.SemiBold, on ? p.TextBrush : p.MutedBrush),
-                ToolTip = value == null ? "Clips from every game" : value == ClipLibrary.Other ? "Clips not from a game" : $"Only {label} clips",
+                ToolTip = value == null ? "Clips from every game" : value == ClipLibrary.Other ? "Clips not from a game" : value == ClipLibrary.FavoritesOnly ? "Starred clips" : $"Only {label} clips",
             };
             var v = value;
             chip.MouseLeftButtonDown += (_, e) => e.Handled = true;
@@ -1045,6 +1119,7 @@ sealed class ConsoleThumb : StackPanel
             BorderBrush = selected ? Theme.Brush(Theme.Accent) : Brushes.Transparent,
         };
         picture.Children.Add(frame);
+        ClipPane.Badge(picture, item);
         Children.Add(picture);
         var when = ClipPane.Plain(ClipThumb.TimeAgo(item.Date), mono ? 11 : Theme.S(8.5), selected ? p.TextBrush : p.MutedBrush, family);
         when.Margin = new Thickness(0, 5, 0, 0);
@@ -1055,8 +1130,7 @@ sealed class ConsoleThumb : StackPanel
         ToolTip = Path.GetFileName(item.FilePath);
         MouseEnter += (_, _) => { if (!selected) frame.BorderBrush = Theme.Brush(Theme.Wash, 0.35); };
         MouseLeave += (_, _) => { if (!selected) frame.BorderBrush = Brushes.Transparent; };
-        MouseLeftButtonDown += (_, e) => e.Handled = true;
-        MouseLeftButtonUp += (_, e) => { e.Handled = true; open(item); };
+        DragOut.Attach(this, item.FilePath, () => open(item));
     }
 }
 
@@ -1102,6 +1176,7 @@ sealed class SidebarClipRow : Border
         var picture = new Grid { Width = 84, Height = 52, ClipToBounds = true, Background = p.WashBrush(0.06) };
         if (ClipLibrary.Thumbs.TryGetValue(item.FilePath, out var img))
             picture.Children.Add(new Image { Source = img, Stretch = Stretch.UniformToFill });
+        ClipPane.Badge(picture, item);
         var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
         var name = ClipPane.Plain(item.DisplayName, 14, p.TextBrush);
         name.FontWeight = FontWeights.SemiBold;
@@ -1124,8 +1199,7 @@ sealed class SidebarClipRow : Border
         ToolTip = Path.GetFileName(item.FilePath);
         MouseEnter += (_, _) => { if (!selected) Background = p.WashBrush(0.04); };
         MouseLeave += (_, _) => Background = rest;
-        MouseLeftButtonDown += (_, e) => e.Handled = true;
-        MouseLeftButtonUp += (_, e) => { e.Handled = true; open(item); };
+        DragOut.Attach(this, item.FilePath, () => open(item));
     }
 }
 
@@ -1158,6 +1232,7 @@ sealed class ClipThumb : StackPanel
                 HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(Theme.S(3)),
                 Child = Theme.Text(Format.Duration(dur), 8, FontWeights.Bold, Brushes.White, Theme.Mono),
             });
+        ClipPane.Badge(picture, item);
         Brush idle = selected ? Theme.Brush(item.Tint) : Theme.Line;
         var frame = new Border { CornerRadius = radius, BorderThickness = new Thickness(selected ? Theme.S(1.5) : 1), BorderBrush = idle, IsHitTestVisible = false };
         var tile = new Grid();
@@ -1174,8 +1249,7 @@ sealed class ClipThumb : StackPanel
         Background = Brushes.Transparent;
         MouseEnter += (_, _) => { if (!selected) { hoverShade.Visibility = Visibility.Visible; frame.BorderBrush = Theme.Brush(item.Tint, 0.6); } };
         MouseLeave += (_, _) => { hoverShade.Visibility = Visibility.Collapsed; frame.BorderBrush = idle; };
-        MouseLeftButtonUp += (_, e) => { e.Handled = true; open(item); };
-        MouseLeftButtonDown += (_, e) => e.Handled = true;
+        DragOut.Attach(this, item.FilePath, () => open(item));
     }
 
     public static string TimeAgo(DateTime date)
@@ -1207,6 +1281,8 @@ sealed class ClipView : StackPanel
     readonly DispatcherTimer ticker = new() { Interval = TimeSpan.FromMilliseconds(50) };
     readonly double mediaW, mediaH, fps = 60, leadIn;
     ClipPlayer? player;
+    SoundPreview? preview;
+    InputTrack? inputs;
     bool playing, stopped;
 
     /// The black rounded frame media sits in (square-cornered in Console and Sidebar).
@@ -1293,8 +1369,8 @@ sealed class ClipView : StackPanel
     void UpdateConfirm()
     {
         if (confirmButton == null) return;
-        bool convert = Settings.Shared.ExportFormat != ExportFormat.Original;
-        confirmButton.Label = convert ? "Convert" : "Trim";
+        confirmButton.Label = Settings.Shared.ExportFormat switch { ExportFormat.Original => "Trim", ExportFormat.Gif => "Save GIF", _ => "Convert" };
+        PreviewSounds();
     }
 
     void StartPlayer()
@@ -1322,7 +1398,33 @@ sealed class ClipView : StackPanel
         ticker.Start();
     }
 
-    void OnRendering(object? sender, EventArgs e) => player?.Update();
+    void OnRendering(object? sender, EventArgs e)
+    {
+        if (player == null) return;
+        player.Update();
+        if (!IsTrimming) return;
+        // Playing while trimming goes round the part that's kept.
+        if (playing && player.Position >= timeline!.TrimEnd - 0.02) player.Position = timeline.TrimStart;
+        preview?.At(player.Position, playing);
+    }
+
+    public void SaveFrame()
+    {
+        if (player == null) return;
+        Pause();
+        FrameSaver.Save(Item, player.Position);
+    }
+
+    /// Plays the sounds that are switched on at their volumes, like the saved clip will.
+    void PreviewSounds()
+    {
+        if (player == null || saveAs == null) return;
+        var choice = IsTrimming ? saveAs.AudioChoice : null;
+        if (choice != null && preview == null && player.Duration <= SoundPreview.MaxSeconds) preview = new SoundPreview(Item.FilePath);
+        var volumes = saveAs.Volumes;
+        preview?.Choose((choice ?? Array.Empty<int>()).ToDictionary(t => t, t => volumes.GetValueOrDefault(t, 100) / 100f));
+        player.Muted = choice != null && preview != null;
+    }
 
     void ShowProblem(string message)
     {
@@ -1340,7 +1442,8 @@ sealed class ClipView : StackPanel
 
     void Play()
     {
-        if (player == null || IsTrimming) return;
+        if (player == null) return;
+        if (IsTrimming && (player.Position < timeline!.TrimStart || player.Position >= timeline.TrimEnd - 0.05)) player.Position = timeline.TrimStart;
         if (player.Duration > 0 && player.Position >= player.Duration - 0.05) player.Position = 0;
         player.Play();
         playing = true;
@@ -1384,6 +1487,8 @@ sealed class ClipView : StackPanel
         stopped = true;
         ticker.Stop();
         CompositionTarget.Rendering -= OnRendering;
+        preview?.Dispose();
+        preview = null;
         player?.Dispose();
         player = null;
     }
@@ -1400,7 +1505,8 @@ sealed class ClipView : StackPanel
         List<ClipSound> sounds;
         try { sounds = ClipAudio.Sources(Mp4Reader.Open(Item.FilePath)); }
         catch (Exception e) { Log.Error("clip sounds", e); sounds = new(); }
-        saveAs!.ShowSounds(sounds);
+        inputs = InputTrack.Parse(ClipTags.Get(Item.FilePath, ClipTags.Inputs));
+        saveAs!.ShowSounds(sounds, hasKeys: inputs != null);
         saveAs.ShowChoices();
         saveAs.Visibility = Visibility.Visible;
         UpdateConfirm();
@@ -1412,6 +1518,10 @@ sealed class ClipView : StackPanel
     {
         if (!IsTrimming) return;
         IsTrimming = false;
+        Pause();
+        preview?.Dispose();
+        preview = null;
+        PreviewSounds();
         timeline!.EndTrim();
         trimButtons!.Visibility = Visibility.Collapsed;
         saveAs!.Visibility = Visibility.Collapsed;
@@ -1428,6 +1538,7 @@ sealed class ClipView : StackPanel
         int quality = s.ExportQuality;
         int[]? audio = saveAs!.AudioChoice;
         var volumes = saveAs.Volumes;
+        var keys = saveAs.DrawKeys && format != ExportFormat.Gif ? inputs : null;
         bool sound = audio is not { Length: 0 };
         string with = audio is { Length: > 0 } ? " with " + saveAs.ChosenNames : sound ? "" : " without sound";
         CancelTrim();
@@ -1435,19 +1546,28 @@ sealed class ClipView : StackPanel
         var source = Item.FilePath;
         long before = 0;
         try { before = new FileInfo(source).Length; } catch { }
-        if (format != ExportFormat.Original)
+        if (format != ExportFormat.Original || keys != null)
         {
-            saveAs!.ShowProgress(format, 0);
+            saveAs!.ShowProgress(format == ExportFormat.Gif ? "Making the GIF" : keys != null ? "Drawing your keys" : $"Converting to {format.Label()}", 0);
             saveAs.Visibility = Visibility.Visible;
         }
         changed();
         try
         {
-            if (format == ExportFormat.Original)
+            if (format == ExportFormat.Gif)
+            {
+                var gif = ClipTrimmer.OutputPath(source, "GIF", ".gif");
+                await Task.Run(() => GifMaker.Make(source, start, end, gif, pr => Dispatcher.BeginInvoke(() => saveAs?.ShowProgress("Making the GIF", pr))));
+                bool copied = ClipSharer.Put(gif);
+                Toast.Show(copied ? "GIF saved and copied" : "GIF saved", $"{Controller.SizeText(new FileInfo(gif).Length)} · {(copied ? "paste it into Discord, or find it" : "it's")} next to the clip",
+                    Sym.Film, Theme.Accent, duration: 6, button: ("Show in Explorer", () => { OverlayController.Hide(); Controller.Reveal(gif); }));
+                Finish();
+            }
+            else if (format == ExportFormat.Original && keys == null)
             {
                 var dest = ClipTrimmer.OutputPath(source, sound ? "trimmed" : "trimmed, no sound");
                 double length = await ClipTrimmer.TrimAsync(source, start, end, dest, audio, volumes);
-                ClipTags.Copy(source, dest);
+                ClipTags.Copy(source, dest, (start, end));
                 ClipLibrary.Refresh();
                 Toast.Show("Trimmed clip saved" + with, $"{Format.Duration(length)} · {Path.GetFileName(dest)}", Sym.Scissors, Theme.Accent,
                     onClick: () => OverlayController.Show(dest));
@@ -1457,11 +1577,20 @@ sealed class ClipView : StackPanel
             else
             {
                 bool whole = start < 0.05 && end > duration - 0.05;
-                var dest = ClipConverter.OutputPath(source, format, whole, sound);
+                // Drawing on it means re-encoding: "Original" keeps the clip's own format and bitrate.
+                bool original = format == ExportFormat.Original;
+                if (original)
+                {
+                    format = await Task.Run(() => Mp4Reader.Open(source).Video?.Codec) switch { VideoCodec.Hevc => ExportFormat.Hevc, VideoCodec.Av1 => ExportFormat.Av1, _ => ExportFormat.H264 };
+                    quality = 100;
+                }
+                var dest = keys == null ? ClipConverter.OutputPath(source, format, whole, sound)
+                    : ClipTrimmer.OutputPath(source, (whole ? "" : "trimmed, ") + (original ? "" : format.Label() + ", ") + "keys");
+                string doing = keys != null ? "Drawing your keys" : $"Converting to {format.Label()}";
                 var ui = Dispatcher;
                 await ClipConverter.ConvertAsync(source, start, end, format, quality, dest,
-                    pr => ui.BeginInvoke(() => saveAs?.ShowProgress(format, pr)), audio, volumes);
-                ClipTags.Copy(source, dest);
+                    pr => ui.BeginInvoke(() => saveAs?.ShowProgress(doing, pr)), audio, volumes, keys);
+                ClipTags.Copy(source, dest, keys == null ? (start, end) : null);
                 ClipLibrary.Refresh();
                 long after = 0;
                 try { after = new FileInfo(dest).Length; } catch { }
@@ -1474,7 +1603,7 @@ sealed class ClipView : StackPanel
         catch (Exception e)
         {
             Log.Error(format == ExportFormat.Original ? "trim" : "convert", e);
-            Toast.Error(format == ExportFormat.Original ? "Couldn't trim the clip" : "Couldn't convert the clip", e);
+            Toast.Error(format switch { ExportFormat.Original => "Couldn't trim the clip", ExportFormat.Gif => "Couldn't save the GIF", _ => "Couldn't convert the clip" }, e);
             Finish();
         }
 
@@ -1509,6 +1638,10 @@ sealed class SaveAsRow : StackPanel
     readonly WrapPanel soundChips = new();
     readonly StackPanel volumeRows = new();
     readonly Dictionary<int, int> volumes = new();
+    readonly StackPanel keysRow = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, Theme.S(6)) };
+    bool hasKeys;
+    /// Draw the noted keys and clicks on what's saved.
+    public bool DrawKeys { get; private set; }
     readonly TextBlock soundNote;
     List<ClipSound> sounds = new();
     readonly HashSet<int> soundsOn = new();
@@ -1544,6 +1677,7 @@ sealed class SaveAsRow : StackPanel
         soundRow.Children.Add(soundChips);
         Children.Add(soundRow);
         Children.Add(volumeRows);
+        Children.Add(keysRow);
         choices.Children.Add(first);
         slider = new QualitySlider(p) { Width = Theme.S(140), Height = Theme.S(20), VerticalAlignment = VerticalAlignment.Center };
         slider.Changed += v => { s.ExportQuality = v; ShowWord(); };
@@ -1586,9 +1720,11 @@ sealed class SaveAsRow : StackPanel
 
     CornerRadius Round(double r) => new(square ? 0 : Theme.S(r));
 
-    /// A new trim: the clip's sounds, the ones in its own mix switched on.
-    public void ShowSounds(List<ClipSound> list)
+    /// A new trim: the clip's sounds, the ones in its own mix switched on, and Keys if some were noted.
+    public void ShowSounds(List<ClipSound> list, bool hasKeys)
     {
+        this.hasKeys = hasKeys;
+        DrawKeys = false;
         sounds = list;
         soundsOn.Clear();
         volumes.Clear();
@@ -1686,34 +1822,45 @@ sealed class SaveAsRow : StackPanel
     public void ShowChoices()
     {
         choices.Visibility = note.Visibility = Visibility.Visible;
-        soundRow.Visibility = volumeRows.Visibility = sounds.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        bool gif = s.ExportFormat == ExportFormat.Gif; // no sound, no keys
+        soundRow.Visibility = volumeRows.Visibility = sounds.Count == 0 || gif ? Visibility.Collapsed : Visibility.Visible;
+        keysRow.Visibility = hasKeys && !gif ? Visibility.Visible : Visibility.Collapsed;
         progress.Visibility = Visibility.Collapsed;
         formats.Children.Clear();
         foreach (var f in ClipConverter.Formats())
         {
-            bool on = s.ExportFormat == f;
+            var choice = f;
+            Pill(formats, f.Label(), s.ExportFormat == f, f == ExportFormat.Original ? "Keep the original video, no re-encoding"
+                : f == ExportFormat.Gif ? "A short, silent loop"
+                : f == ExportFormat.Av1 && !VideoEncoder.HasHardwareEncoder(VideoCodec.Av1) ? "This PC can't encode AV1. " + ClipConverter.Av1Needs
+                : $"Re-encode as {f.Label()}", () => s.ExportFormat = choice);
+        }
+        keysRow.Children.Clear();
+        keysRow.Children.Add(RowLabel("Keys"));
+        Pill(keysRow, "Show keys and clicks", DrawKeys, "Draws the keys and mouse buttons you pressed on the saved clip", () => DrawKeys = !DrawKeys);
+
+        void Pill(Panel row, string label, bool on, string tip, Action click)
+        {
             var pill = new Border
             {
                 CornerRadius = Round(10), Padding = new Thickness(Theme.S(7), Theme.S(2.5), Theme.S(7), Theme.S(2.5)),
                 Margin = new Thickness(0, 0, Theme.S(3), 0), BorderThickness = new Thickness(1), Cursor = Cursors.Hand,
                 Background = on ? Theme.Brush(Theme.Accent, 0.3) : p.WashBrush(0.08),
                 BorderBrush = on ? Theme.Brush(Theme.Accent) : Brushes.Transparent,
-                Child = Theme.Text(f.Label(), 10, FontWeights.SemiBold, p.TextBrush),
-                ToolTip = f == ExportFormat.Original ? "Keep the original video, no re-encoding"
-                    : f == ExportFormat.Av1 && !VideoEncoder.HasHardwareEncoder(VideoCodec.Av1) ? "This PC can't encode AV1. " + ClipConverter.Av1Needs
-                    : $"Re-encode as {f.Label()}",
+                Child = Theme.Text(label, 10, FontWeights.SemiBold, p.TextBrush), ToolTip = tip,
             };
-            var choice = f;
             pill.MouseLeftButtonDown += (_, e) => e.Handled = true;
-            pill.MouseLeftButtonUp += (_, e) => { e.Handled = true; s.ExportFormat = choice; ShowChoices(); changed(); };
-            formats.Children.Add(pill);
+            pill.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); ShowChoices(); changed(); };
+            row.Children.Add(pill);
         }
-        bool convert = s.ExportFormat != ExportFormat.Original;
+        bool convert = s.ExportFormat.Codec() != null;
         qualityRow.Visibility = convert ? Visibility.Visible : Visibility.Collapsed;
         slider.Value = s.ExportQuality;
         ShowWord();
         note.Text = s.ExportFormat == ExportFormat.Av1 && !VideoEncoder.HasHardwareEncoder(VideoCodec.Av1)
             ? "This PC's graphics card can't encode AV1, so converting will fail. " + ClipConverter.Av1Needs
+            : gif ? $"Drag the handles around up to {GifMaker.MaxSeconds:0} seconds, then click Save GIF. GIFs have no sound; the original is kept."
+            : DrawKeys && !convert ? "Drag the handles, then click Trim. Drawing the keys re-encodes the video at its own quality; the original is kept."
             : convert
             ? "Drag the handles (or leave them at the ends for the whole clip), then click Convert. Re-encodes into a new file; the original is kept."
             : "Drag the handles, then click Trim. Saves without re-encoding; the original is kept.";
@@ -1721,14 +1868,14 @@ sealed class SaveAsRow : StackPanel
 
     void ShowWord() => word.Text = ClipConverter.Word(s.ExportQuality);
 
-    public void ShowProgress(ExportFormat format, double fraction)
+    public void ShowProgress(string doing, double fraction)
     {
-        choices.Visibility = note.Visibility = soundRow.Visibility = volumeRows.Visibility = Visibility.Collapsed;
+        keysRow.Visibility = choices.Visibility = note.Visibility = soundRow.Visibility = volumeRows.Visibility = Visibility.Collapsed;
         progress.Visibility = Visibility.Visible;
         double w = Math.Max(Width - Theme.S(200), Theme.S(60));
         bar.Width = w;
         fill.Width = Math.Clamp(fraction, 0, 1) * w;
-        progressText.Text = $"Converting to {format.Label()}… {(int)(fraction * 100)}%";
+        progressText.Text = $"{doing}… {(int)(fraction * 100)}%";
     }
 }
 

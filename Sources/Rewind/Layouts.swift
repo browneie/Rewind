@@ -157,6 +157,7 @@ struct ConsoleLayout: View {
             HStack(spacing: 20) {
                 if let item {
                     ClipTitle(item: item, font: .system(size: 15)).layoutPriority(1)
+                    StarButton(item: item)
                     Text(lib.details(item)).font(.system(size: 12, design: .monospaced)).foregroundStyle(Self.dim).lineLimit(1)
                 } else {
                     Text("Recent clips").font(.system(size: 15))
@@ -172,6 +173,9 @@ struct ConsoleLayout: View {
                         if item.isVideo {
                             TextButton(title: mp3.buttonTitle(for: item.url), color: Self.soft) { mp3.save(item.url) }
                                 .help("Save the clip's sound as an MP3, next to it")
+                        }
+                        if item.isVideo {
+                            TextButton(title: "Save frame", color: Self.soft) { preview.saveFrame() }.help("Save this frame as a picture")
                         }
                         TextButton(title: "Rename", color: Self.soft) { preview.beginRename() }
                         TextButton(title: "Show in Finder", color: Self.soft) { let url = item.url; close(); reveal(url) }
@@ -323,12 +327,14 @@ private struct ConsoleThumb: View {
                 }
                 .frame(width: size.width, height: size.height)
                 .overlay(Rectangle().strokeBorder(selected ? Theme.accent : Color.white.opacity(hover ? 0.35 : 0), lineWidth: 2))
+                .overlay(alignment: .topTrailing) { FavoriteBadge(url: item.url) }
                 Text(timeAgo(item.date)).font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(selected ? .white : ConsoleLayout.dim)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay(DragOut(url: item.url) { ClipPreview.shared.open(item) })
         .onHover { hover = $0 }
         .help(item.url.lastPathComponent)
     }
@@ -405,11 +411,14 @@ struct SidebarLayout: View {
                 if item?.isVideo == true, preview.isTrimming || preview.convertProgress != nil {
                     SaveAsRow().padding(.top, 10)
                 } else if let item {
-                    ClipTitle(item: item, font: .system(size: 14, weight: .semibold))
-                        .padding(.top, 10)
+                    HStack(spacing: 7) {
+                        ClipTitle(item: item, font: .system(size: 14, weight: .semibold))
+                        StarButton(item: item)
+                    }
+                    .padding(.top, 10)
                     Text(lib.details(item)).font(.system(size: 12, design: .monospaced)).foregroundStyle(p.muted)
                         .lineLimit(1).minimumScaleFactor(0.85).padding(.top, 3)
-                    HStack(spacing: 18) {
+                    FlowLayout(spacing: 6, across: 18) { // wraps when the Sidebar is narrow
                         if item.isVideo {
                             TextButton(title: preview.isSavingTrim ? "Saving…" : "Trim", color: p.muted, underline: true) { preview.beginTrim() }
                                 .disabled(preview.isSavingTrim)
@@ -418,6 +427,9 @@ struct SidebarLayout: View {
                         if item.isVideo {
                             TextButton(title: mp3.buttonTitle(for: item.url), color: p.muted, underline: true) { mp3.save(item.url) }
                                 .help("Save the clip's sound as an MP3, next to it")
+                        }
+                        if item.isVideo {
+                            TextButton(title: "Save frame", color: p.muted, underline: true) { preview.saveFrame() }.help("Save this frame as a picture")
                         }
                         TextButton(title: "Rename", color: p.muted, underline: true) { preview.beginRename() }
                         TextButton(title: "Show in Finder", color: p.muted, underline: true) { let url = item.url; close(); reveal(url) }
@@ -696,6 +708,7 @@ private struct SidebarClipRow: View {
                     }
                 }
                 .frame(width: 84, height: 52)
+                .overlay(alignment: .topTrailing) { FavoriteBadge(url: item.url) }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item.displayName).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                     Text(rowDetails)
@@ -709,6 +722,7 @@ private struct SidebarClipRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay(DragOut(url: item.url) { ClipPreview.shared.open(item); opened() })
         .onHover { hover = $0 }
         .help(item.url.lastPathComponent)
     }

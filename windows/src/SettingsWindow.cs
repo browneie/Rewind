@@ -327,6 +327,9 @@ sealed class SettingsContent : StackPanel
             Row("Codec", Combo(codecs.Select(v => (v == VideoCodec.Av1 && !VideoEncoder.HasHardwareEncoder(VideoCodec.Av1) ? "AV1 (not supported by this graphics card)" : v.Label(), v)), s.Codec, v => s.Codec = v)),
             Toggle("Show mouse cursor", s.ShowCursor, v => s.ShowCursor = v),
         }, videoFooter);
+        Section("Keys and clicks", new[] { Toggle("Record keys and clicks", s.RecordInputs, v => s.RecordInputs = v) },
+            Footer("Trim can then draw them on the clip. Only Q W E R A S D F, Shift, Ctrl, Space and the mouse buttons, and only while the captured app or something fullscreen is in front. Other keys are never looked at."));
+        BuildGamesSection();
 
         current = SettingsPage.Audio;
         mixMic = new CheckBox { Content = "Mix microphone into the main track", IsChecked = s.MixMicrophone };
@@ -370,12 +373,13 @@ sealed class SettingsContent : StackPanel
         {
             keepFor.IsEnabled = s.AutoCleanup;
             saveFooter.Text = s.AutoCleanup
-                ? $"Replays, recordings and screenshots older than {s.CleanupDays} {(s.CleanupDays == 1 ? "day" : "days")} are moved to the Recycle Bin, so you can still get them back. Other files in the folder are never touched."
+                ? $"Replays, recordings and screenshots older than {s.CleanupDays} {(s.CleanupDays == 1 ? "day" : "days")} are moved to the Recycle Bin, so you can still get them back. Favourites, renamed clips and other files in the folder are never touched."
                 : "Clips are kept until you delete them.";
         });
         Section("Saving", new[]
         {
             Row("Save to", saveRow),
+            Toggle("When a game closes, offer its new clips to keep or delete", s.SessionRecap, v => s.SessionRecap = v),
             Toggle("Delete old clips automatically", s.AutoCleanup, v => s.AutoCleanup = v),
             Row("Keep clips for", keepFor),
         }, saveFooter);
@@ -437,7 +441,7 @@ sealed class SettingsContent : StackPanel
                 bar.Visibility = Visibility.Collapsed;
                 shrinkNow.Content = $"Shrink {n} clip{(n == 1 ? "" : "s")}";
                 confirmText.Text = $"Shrink {n} clip{(n == 1 ? "" : "s")} older than a week ({Controller.SizeText(ClipStorage.CandidateBytes)} now) into smaller HEVC files? " +
-                    "They keep their names and sound tracks. The originals go to the Recycle Bin, so you can get them back until you empty it. Renamed clips are left alone.";
+                    "They keep their names and sound tracks. The originals go to the Recycle Bin, so you can get them back until you empty it. Favourites and renamed clips are left alone.";
                 storageFooter.Text = n == 0 && ClipStorage.Measured ? "Nothing older than a week left to shrink." : "";
             }
             // An empty footer would still leave a blank line under the section.
@@ -494,6 +498,7 @@ sealed class SettingsContent : StackPanel
             capturingRow,
         }, Footer("Settings are kept in %APPDATA%\\Rewind."));
 
+        BuildPhoneSection();
         BuildUpdatesSection();
 
         var uninstall = new Button { Content = "Uninstall Rewind…", HorizontalAlignment = HorizontalAlignment.Left };
@@ -503,6 +508,82 @@ sealed class SettingsContent : StackPanel
             Footer("Permanently deletes Rewind, its settings and logs, and its \"Open Rewind when Windows starts\" entry. Downloaded Rewind installers go to the Recycle Bin. Your clips are kept."));
 
         building = false;
+    }
+
+    /// Settings per game: a row for each, and a menu of open apps to add one.
+    void BuildGamesSection()
+    {
+        var list = new StackPanel();
+        var add = new ComboBox { MinWidth = 220 };
+        void Fill()
+        {
+            building = true;
+            list.Children.Clear();
+            foreach (var (key, game) in s.Games.OrderBy(g => g.Value.Name, StringComparer.CurrentCultureIgnoreCase).ToList())
+            {
+                void Save(Func<GameSettings, GameSettings> change) => s.SetGame(key, change(s.Games.GetValueOrDefault(key) ?? game));
+                var controls = new StackPanel { Orientation = Orientation.Horizontal };
+                var size = Combo(Enum.GetValues<Resolution>().Select(r => (r.Label(), r)), game.Resolution, v => Save(g => g with { Resolution = v }));
+                var fps = Combo(new[] { 30, 60, 120, game.Fps }.Distinct().Order().Select(f => ($"{f} fps", f)), game.Fps, v => Save(g => g with { Fps = v }));
+                var quality = Combo(Enum.GetValues<Quality>().Select(q => (q.Label(), q)), game.Quality, v => Save(g => g with { Quality = v }));
+                foreach (var box in new[] { size, fps, quality }) { box.MinWidth = 90; box.Margin = new Thickness(0, 0, 6, 0); controls.Children.Add(box); }
+                var remove = new Button { Content = "✕", ToolTip = $"Use the normal settings for {game.Name}" };
+                remove.Click += (_, _) => { s.SetGame(key, null); Fill(); };
+                controls.Children.Add(remove);
+                list.Children.Add(Row(new TextBlock { Text = game.Name, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 130 }, controls));
+            }
+            building = false;
+        }
+        add.DropDownOpened += (_, _) =>
+        {
+            add.Items.Clear();
+            foreach (var w in AppTarget.Pickable().Where(w => !s.Games.ContainsKey(w.Key))) add.Items.Add(new ComboBoxItem { Content = w.Name, Tag = w });
+        };
+        add.SelectionChanged += (_, _) =>
+        {
+            if (add.SelectedItem is not ComboBoxItem { Tag: AppWindow w }) return;
+            s.SetGame(w.Key, new GameSettings(w.Name, s.Fps, s.Quality, s.Resolution));
+            Fill();
+            Dispatcher.BeginInvoke(() => add.SelectedItem = null);
+        };
+        Fill();
+        building = true; // Build isn't finished yet
+        Section("Settings per game", new[] { Row("Add a game that's open", add), list },
+            Footer("Used while that game is open. Switching to a game with other settings restarts the replay buffer."));
+    }
+
+    /// Phone access: the switch, then its QR code and address.
+    void BuildPhoneSection()
+    {
+        var picture = new System.Windows.Controls.Image { Width = 148, Height = 148, Stretch = Stretch.Uniform };
+        RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.NearestNeighbor);
+        var address = new TextBox { IsReadOnly = true, FontFamily = Theme.Mono, FontSize = 11, TextWrapping = TextWrapping.Wrap, MaxWidth = 280 };
+        var reset = new Button { Content = "Reset (signs out every phone)", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 10, 0, 0) };
+        reset.Click += (_, _) => { s.PhoneKey = PhoneServer.NewKey(); PhoneServer.Update(restart: true); Refresh(); };
+        var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0) };
+        texts.Children.Add(new TextBlock { Text = "Scan this with your phone's camera.", Margin = new Thickness(0, 0, 0, 8) });
+        texts.Children.Add(address);
+        texts.Children.Add(reset);
+        var code = new StackPanel { Orientation = Orientation.Horizontal };
+        code.Children.Add(picture);
+        code.Children.Add(texts);
+        var codeRow = Pad(code);
+        var footer = Footer("");
+        string? shown = null;
+        refreshers.Add(() =>
+        {
+            codeRow.Visibility = s.PhoneAccess && PhoneServer.Address != null ? Visibility.Visible : Visibility.Collapsed;
+            footer.Text = !s.PhoneAccess ? "Watch and download your clips on a phone that's on the same Wi-Fi, in its browser."
+                : PhoneServer.Problem ?? "Anyone with this address on your network can watch your clips, so only use it on Wi-Fi you trust. If Windows asks, allow Rewind on private networks. This PC has to be awake.";
+            if (PhoneServer.Address is not { } a || a == shown) return;
+            shown = address.Text = a;
+            picture.Source = QrCode.Picture(a);
+        });
+        Section("Phone access", new[]
+        {
+            Toggle("Phone access", s.PhoneAccess, v => { s.PhoneAccess = v; PhoneServer.Update(); Refresh(); }),
+            codeRow,
+        }, footer);
     }
 
     /// Version, automatic checks and the Check for Updates button.

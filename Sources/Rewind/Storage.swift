@@ -52,7 +52,7 @@ final class ClipStorage: ObservableObject {
             count += 1
             let date = [v.creationDate, v.contentModificationDate].compactMap { $0 }.max() ?? now
             let video = ["mp4", "mov"].contains(url.pathExtension.lowercased())
-            if video, !renamed, date < cutoff, ClipTags.get(url, .shrunk) == nil, url.standardizedFileURL != busy?.standardizedFileURL {
+            if video, !renamed, ClipTags.get(url, .favorite) == nil, date < cutoff, ClipTags.get(url, .shrunk) == nil, url.standardizedFileURL != busy?.standardizedFileURL {
                 candidates.append((url, date))
                 candidateBytes += size
             }
@@ -113,7 +113,7 @@ final class ClipStorage: ObservableObject {
             return 0
         }
         let attrs = try fm.attributesOfItem(atPath: url.path)
-        ClipTags.set(tmp, .game, ClipTags.get(url, .game))
+        ClipTags.copy(from: url, to: tmp, inputs: 0...duration.seconds)
         ClipTags.set(tmp, .shrunk, "hevc")
         try fm.setAttributes([.creationDate: attrs[.creationDate] as Any, .modificationDate: attrs[.modificationDate] as Any],
                              ofItemAtPath: tmp.path)

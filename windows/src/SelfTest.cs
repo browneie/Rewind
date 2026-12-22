@@ -16,8 +16,130 @@ static class SelfTest
         ok &= TestGames(dir);
         ok &= TestRename(dir);
         ok &= TestMp3(dir);
+        ok &= TestInputs();
+        ok &= TestPhone(dir);
+        ok &= TestGif();
         Console.WriteLine(ok ? "selftest passed" : "selftest FAILED");
         return ok ? 0 : 1;
+    }
+
+    /// The input overlay: a clip's keys survive being stored and trimmed, and nothing is noted outside a game.
+    static bool TestInputs()
+    {
+        bool ok = true;
+        void Check(bool good, string what) { if (!good) { Console.WriteLine("FAIL inputs: " + what); ok = false; } }
+        const InputKeys w = InputKeys.W, click = InputKeys.Left;
+        var track = new InputTrack(new() { (0, 0), (1.25, w), (2, w | click), (3.5, 0) });
+        Check(InputTrack.Parse(track.Text)?.Changes.SequenceEqual(track.Changes) == true && InputTrack.Parse("junk") == null, "stored text " + track.Text);
+        Check(track.Text == "0.0,yq.2,ku.1ky,15o.0", "not the text the Mac app writes: " + track.Text);
+        Check(track.At(1.2) == 0 && track.At(1.25) == w && track.At(9) == 0, "wrong keys at a time");
+        Check(track.Part(1.5, 3)?.Changes.SequenceEqual(new[] { (0.0, w), (0.5, w | click) }) == true && track.Part(4, 5) == null, "trimming");
+        var r = new InputRecorder();
+        r.Note(w, 10); // no game in front: ignored
+        r.Watching = true;
+        r.Note(w, 11); r.Note(w, 11.01);
+        r.Watching = false;
+        r.Note(w, 12);
+        Check(r.Track(10.5, 13)?.Changes.SequenceEqual(new[] { (0.0, InputKeys.None), (0.5, w), (1.5, InputKeys.None) }) == true, "recorded outside a game");
+        Console.WriteLine("inputs: " + (ok ? "ok" : "failed"));
+        return ok;
+    }
+
+    /// Phone access only answers with the right key, and only with files the gallery lists; ranges; favourites; the bin's notes.
+    static bool TestPhone(string dir)
+    {
+        bool ok = true;
+        void Check(bool good, string what) { if (!good) { Console.WriteLine("FAIL phone: " + what); ok = false; } }
+        var d = Path.Combine(dir, "phone");
+        if (Directory.Exists(d)) Directory.Delete(d, true);
+        Directory.CreateDirectory(d);
+        const string name = "Replay 2026-01-02 at 03.04.05.mp4";
+        var clip = Path.Combine(d, name);
+        File.WriteAllText(clip, "0123456789");
+        File.WriteAllText(Path.Combine(d, "notes.txt"), "secret");
+        File.WriteAllText(Path.Combine(dir, "Replay outside.mp4"), "secret");
+        ClipTags.Set(clip, ClipTags.Favorite, "1");
+        var site = new PhoneSite("k3y", d, new());
+        foreach (var t in new[] { "/", "/clips", "/wrong/clips", "//clips", "/k3y", "/k3y/clip/notes.txt", "/k3y/clip/..%2FReplay%20outside.mp4", "/k3y/clip/..%5CReplay%20outside.mp4",
+                                  "/k3y/clip/../Replay%20outside.mp4", "/k3y/clip/", "/k3y/nothing", "/k3y/clip/" + Uri.EscapeDataString(name) + "%3Arewind.favorite" })
+            Check(site.Answer(t) == null, "answered " + t);
+        Check(site.Answer("/k3y/clip/" + Uri.EscapeDataString(name) + "?download") is { File: { } f, Download: true, Type: "video/mp4" } && f == clip, "clip");
+        var list = System.Text.Encoding.UTF8.GetString(site.Answer("/k3y/clips")?.Data ?? Array.Empty<byte>());
+        Check(list.Contains($"\"file\":\"{name}\"") && list.Contains("\"favorite\":true") && !list.Contains("notes"), "list " + list);
+        Check(site.Answer("/k3y/")?.Data?.Length > 1000, "the page isn't in the app");
+        Check(PhoneServer.Range("bytes=2-4", 10) == (2, 5) && PhoneServer.Range("bytes=7-", 10) == (7, 10) && PhoneServer.Range("bytes=-3", 10) == (7, 10)
+              && PhoneServer.Range("bytes=2-99", 10) == (2, 10) && PhoneServer.Range("bytes=10-", 10) == null && PhoneServer.Range("bytes=4-2", 10) == null, "ranges");
+        Check(Cleanup.Run(d, 1, DateTime.Now.AddDays(400), remove: _ => true).Count == 0, "auto-cleanup took a favourite");
+        var note = new byte[28].Concat(System.Text.Encoding.Unicode.GetBytes(clip + "\0")).ToArray();
+        note[0] = 2; note[16] = 5; BitConverter.GetBytes(clip.Length + 1).CopyTo(note, 24);
+        Check(Cleanup.ReadBinNote(note) == (clip, 5), "Recycle Bin note");
+        Check(Cleanup.Recycle(clip) && Cleanup.Restore(clip) && File.ReadAllText(clip) == "0123456789" && ClipTags.Get(clip, ClipTags.Favorite) == "1", "undo delete");
+        Directory.Delete(d, true);
+        File.Delete(Path.Combine(dir, "Replay outside.mp4"));
+        Console.WriteLine("phone access, undo delete: " + (ok ? "ok" : "failed"));
+        return ok;
+    }
+
+    /// The parts of a still GIF are found where they are.
+    static bool TestGif()
+    {
+        var gif = new byte[] { 0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0, 1, 2, 3, 4, 5, 6, 0x21, 0xF9, 4, 0, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B };
+        var (table, bits, image) = GifMaker.Parse(gif);
+        bool ok = table.SequenceEqual(new byte[] { 1, 2, 3, 4, 5, 6 }) && bits == 0 && image.SequenceEqual(new byte[] { 2, 2, 0x44, 1, 0 });
+        if (!ok) Console.WriteLine("FAIL gif parts");
+        return ok;
+    }
+
+    /// Save frame, Save as GIF, and keys drawn on a clip.
+    static bool TestPictures(string clip)
+    {
+        bool ok = true;
+        try
+        {
+            var v = Mp4Reader.Open(clip).Video!;
+            var png = FrameSaver.Write(clip, 1.25);
+            var frame = System.Windows.Media.Imaging.BitmapDecoder.Create(new Uri(png), System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad).Frames[0];
+            Console.WriteLine($"frame saved: {Path.GetFileName(png)}, {frame.PixelWidth}×{frame.PixelHeight}");
+            if (frame.PixelWidth != v.Width || frame.PixelHeight != v.Height) { Console.WriteLine("FAIL save frame"); ok = false; }
+            File.Delete(png);
+
+            var gif = ClipTrimmer.OutputPath(clip, "GIF", ".gif");
+            GifMaker.Make(clip, 1, 3, gif, _ => { });
+            int frames;
+            using (var s = File.OpenRead(gif))
+                frames = System.Windows.Media.Imaging.BitmapDecoder.Create(s, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad).Frames.Count;
+            Console.WriteLine($"gif: {frames} frames, {new FileInfo(gif).Length} bytes");
+            if (frames < 5) { Console.WriteLine("FAIL gif"); ok = false; }
+            File.Delete(gif);
+
+            var keys = ClipTrimmer.OutputPath(clip, "keys");
+            ClipConverter.Convert(clip, 0, 3, ExportFormat.H264, 100, keys, _ => { }, inputs: new InputTrack(new() { (0, InputKeys.W | InputKeys.Left) }));
+            System.Windows.Media.Imaging.BitmapSource? a = null, b = null;
+            ClipConverter.ReadFrames(clip, 2.008, 2.0085, (_, _, read) => a = read()); // the middle of a frame, so both files give the same one
+            ClipConverter.ReadFrames(keys, 2.008, 2.0085, (_, _, read) => b = read());
+            var (corner, rest) = Difference(a!, b!);
+            Console.WriteLine($"keys drawn: corner changed by {corner:F1}, the rest by {rest:F1} (of 255)");
+            if (corner < 8 || rest > 4) { Console.WriteLine("FAIL keys drawing"); ok = false; }
+            File.Delete(keys);
+        }
+        catch (Exception e) { Console.WriteLine("FAIL pictures: " + e); ok = false; }
+        return ok;
+    }
+
+    static (double Corner, double Rest) Difference(System.Windows.Media.Imaging.BitmapSource a, System.Windows.Media.Imaging.BitmapSource b)
+    {
+        int w = a.PixelWidth, h = a.PixelHeight;
+        byte[] pa = new byte[w * h * 4], pb = new byte[w * h * 4];
+        a.CopyPixels(pa, w * 4, 0);
+        b.CopyPixels(pb, w * 4, 0);
+        double corner = 0, rest = 0; long nc = 0, nr = 0;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int i = (y * w + x) * 4 + 1, d = Math.Abs(pa[i] - pb[i]);
+                if (x < w * 3 / 10 && y > h * 7 / 10) { corner += d; nc++; } else { rest += d; nr++; }
+            }
+        return (corner / nc, rest / nr);
     }
 
     /// The MP3 encoder: a tone and a warbling, swelling one (closer to a voice) decode, with Windows' own MP3
@@ -243,6 +365,7 @@ static class SelfTest
             ok &= TestShare(recSep, audioTracks: 2);
             ok &= TestShrink(recMix);
             ok &= TestSaveMp3(recSep, seconds);
+            ok &= TestPictures(recSep);
         }
         return ok;
     }

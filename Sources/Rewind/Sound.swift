@@ -58,6 +58,12 @@ enum SoundTracks {
         if writer.canAdd(g) { writer.add(g) }
     }
 
+    static func isHEVC(_ url: URL) async -> Bool {
+        guard let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+              let format = try? await track.load(.formatDescriptions).first else { return false }
+        return CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_HEVC
+    }
+
     // MARK: The trimmer's Sound row
 
     /// The sounds the trimmer offers for a clip with these track names, the ones in its own sound switched on.

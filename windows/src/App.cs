@@ -82,6 +82,7 @@ sealed class Tray : IDisposable
 
         _ = CaptureEngine.RequestBorderlessAsync();
         c.StartCleanupSchedule();
+        PhoneServer.Update();
         Updater.CleanUpOldDownloads();
         if (s.CheckForUpdates)
         {

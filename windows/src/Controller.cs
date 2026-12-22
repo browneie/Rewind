@@ -50,12 +50,60 @@ sealed class Controller
 
     void WatchApp()
     {
+        WatchGames();
         if (settings.CaptureAppId.Length == 0) { appWasRunning = false; return; }
         bool running = AppTarget.IsRunning(settings.CaptureAppId);
         if (running == appWasRunning) return;
         appWasRunning = running;
         // Give a launching app a moment to open its window.
         ScheduleRetarget(running ? 3 : 0.5, force: false);
+    }
+
+    // MARK: The game in front
+
+    /// Clips saved since each game opened, and which program it is, for the session recap.
+    readonly Dictionary<string, (string Key, List<string> Clips)> session = new();
+
+    /// Every 2 seconds: whose settings to use, whether to note keys, and whether a game has closed.
+    void WatchGames()
+    {
+        var front = ForegroundGame();
+        if (front is { } f && settings.Games.ContainsKey(f.Key)) settings.SetActiveGame(f.Key);
+        else if (settings.ActiveGame.Length > 0 && !AppTarget.IsRunning(settings.ActiveGame)) settings.SetActiveGame("");
+        UpdateInputs();
+        foreach (var (name, (key, clips)) in session.ToList())
+        {
+            if (AppTarget.IsRunning(key)) continue;
+            session.Remove(name);
+            // Renamed, deleted or moved since: already dealt with.
+            var left = clips.Where(File.Exists).Reverse().Select(p => new ClipItem(p, File.GetCreationTime(p))).ToList();
+            if (left.Count == 0 || !settings.SessionRecap) continue;
+            void Open() => OverlayController.ShowRecap(new Recap(name, left));
+            Toast.Show($"{name} session", $"You saved {left.Count} clip{(left.Count == 1 ? "" : "s")}. Keep or delete them?", Sym.Film, Theme.Accent,
+                duration: 12, onClick: Open, button: ("Review", Open));
+        }
+    }
+
+    /// Runs the key recorder only when it's wanted, and has it look only while a game is in front.
+    void UpdateInputs()
+    {
+        var r = InputRecorder.Shared;
+        if (!settings.RecordInputs || !IsCapturing) { r.Stop(); return; }
+        r.Keep(settings.ReplaySeconds, recordingClock);
+        r.Watching = !overlayVisible && InputRecorder.GameInFront(settings.CaptureAppId);
+        r.Start();
+    }
+    /// When the recording in progress started, on the capture clock.
+    double? recordingClock;
+
+    /// Notes what a saved clip is from.
+    void Tag(string path, (string Name, string Key)? game, InputTrack? inputs)
+    {
+        ClipTags.Set(path, ClipTags.Game, game?.Name);
+        if (inputs != null) ClipTags.Set(path, ClipTags.Inputs, inputs.Text);
+        if (game is not { } g || g.Key.Length == 0) return;
+        if (!session.TryGetValue(g.Name, out var s)) session[g.Name] = s = (g.Key, new());
+        s.Clips.Add(path);
     }
 
     void ScheduleRetarget(double seconds, bool force)
@@ -143,11 +191,13 @@ sealed class Controller
         }
         if (MakeOutputPath(NamePrefix("Replay"), "mp4") is not { } path) return;
         var game = CurrentGame();
+        var firstFrame = snap.Video.FirstOrDefault(f => f.IsKey) ?? snap.Video[0];
+        var inputs = settings.RecordInputs ? InputRecorder.Shared.Track(Clock.Seconds(firstFrame.Pts), Clock.Seconds(snap.Video[^1].Pts)) : null;
         SavesInFlight++;
         try
         {
             double length = await ClipWriter.WriteAsync(snap, path);
-            ClipTags.Set(path, ClipTags.Game, game);
+            Tag(path, game, inputs);
             ClipLibrary.RefreshIfShown();
             Toast.Show("Replay saved", $"{Format.Duration(length)} · {Path.GetFileName(path)}", Sym.Check, Theme.Accent, duration: 5,
                 onClick: () => OverlayController.Show(path), button: ("Copy", () => ClipSharer.Copy(path)));
@@ -171,6 +221,8 @@ sealed class Controller
         Recording = true;
         RecordingStart = DateTime.Now;
         recordingGame = CurrentGame();
+        recordingClock = Clock.Seconds(Clock.Now);
+        UpdateInputs();
         Changed();
         engine.ForceKeyframe();
         Reconcile(ok =>
@@ -189,17 +241,19 @@ sealed class Controller
         Recording = false;
         RecordingStart = null;
         Changed();
-        finishing = Finish(rec, recordingGame);
+        // Taken now: capture (and the key recorder with it) may stop before the file is finished.
+        finishing = Finish(rec, recordingGame, settings.RecordInputs ? InputRecorder.Shared.All() : null);
+        recordingClock = null;
         Reconcile();
         return finishing;
 
-        async Task Finish(LiveRecorder rec, string? game)
+        async Task Finish(LiveRecorder rec, (string Name, string Key)? game, InputTrack? keys)
         {
             SavesInFlight++;
             try
             {
                 double length = await rec.FinishAsync();
-                ClipTags.Set(rec.Path, ClipTags.Game, game);
+                Tag(rec.Path, game, rec.Span is { } span ? keys?.Part(span.Start, span.End) : null);
                 ClipLibrary.RefreshIfShown();
                 Toast.Show("Recording saved", $"{Format.Duration(length)} · {Path.GetFileName(rec.Path)}", Sym.Check, Theme.Accent, duration: 5,
                     onClick: () => OverlayController.Show(rec.Path), button: ("Copy", () => ClipSharer.Copy(rec.Path)));
@@ -227,7 +281,7 @@ sealed class Controller
                 await Task.Delay(300);
             }
             await engine.ScreenshotAsync(settings.DisplayId, settings.CaptureAppId, settings.ShowCursor, path);
-            ClipTags.Set(path, ClipTags.Game, game);
+            Tag(path, game, null);
             ClipLibrary.RefreshIfShown();
             Toast.Show("Screenshot saved", Path.GetFileName(path), Sym.Camera, Theme.Screenshot, onClick: () => OverlayController.Show(path),
                 button: ("Copy", () => ClipSharer.Copy(path)));
@@ -258,6 +312,8 @@ sealed class Controller
         if (ReplayActive) Router.Replay.SetAudioGroups(ReplayAudioGroups());
         UpdatePause();
         if (IsCapturing && runningSignature != settings.CaptureSignature) Reconcile();
+        UpdateInputs();
+        PhoneServer.Update();
     }
 
     string lastCleanupSig = "";
@@ -303,17 +359,17 @@ sealed class Controller
 
     bool overlayVisible;
     /// The game in front when the overlay opened (the overlay itself is in front while it's open).
-    string? gameUnderOverlay;
+    (string Name, string Key)? gameUnderOverlay;
     /// The game a recording in progress is from (ClipTags).
-    string? recordingGame;
+    (string Name, string Key)? recordingGame;
 
     /// The game a clip being saved now is from: the captured app, or with a whole display captured, the app in
     /// front (or the one that was, before the overlay opened). Null for Explorer and the like.
-    string? CurrentGame() => engine.CapturedApp ?? ForegroundGame() ?? (overlayVisible ? gameUnderOverlay : null);
+    (string Name, string Key)? CurrentGame() => engine.CapturedApp is { } app ? (app, settings.CaptureAppId) : ForegroundGame() ?? (overlayVisible ? gameUnderOverlay : null);
 
     /// Named the way the app list names it (AppTarget.DisplayName), so a game's clips group together whether its
     /// window or the whole display was captured; Minecraft (javaw.exe) is named from its window, not "Java(TM)…".
-    static string? ForegroundGame()
+    static (string Name, string Key)? ForegroundGame()
     {
         try
         {
@@ -323,7 +379,7 @@ sealed class Controller
             if (AppTarget.Key(path) is "explorer.exe" or "shellexperiencehost.exe" or "startmenuexperiencehost.exe" or "searchhost.exe"
                 or "lockapp.exe" or "applicationframehost.exe" or "textinputhost.exe") return null;
             var name = AppTarget.DisplayName(path, Native.WindowTitle(hwnd)).Trim();
-            return name.Length > 0 ? name : null;
+            return name.Length > 0 ? (name, AppTarget.Key(path)) : null;
         }
         catch { return null; }
     }
@@ -335,6 +391,7 @@ sealed class Controller
         if (visible && !overlayVisible) gameUnderOverlay = ForegroundGame();
         overlayVisible = visible;
         UpdatePause();
+        UpdateInputs();
     }
 
     void UpdatePause() =>
@@ -440,6 +497,7 @@ sealed class Controller
         runningSignature = null;
         CaptureInfo = "";
         UpdatePause();
+        UpdateInputs();
         Changed();
     }
 

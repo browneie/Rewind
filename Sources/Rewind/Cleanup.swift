@@ -42,7 +42,8 @@ enum Cleanup {
                                                       options: [.skipsHiddenFiles]) else { return Result() }
         let kept = Set(keep.map(\.standardizedFileURL))
         var result = Result()
-        for url in files where isRewindFile(url.lastPathComponent, appPrefixes: appPrefixes) && !kept.contains(url.standardizedFileURL) {
+        for url in files where isRewindFile(url.lastPathComponent, appPrefixes: appPrefixes) && !kept.contains(url.standardizedFileURL)
+            && ClipTags.get(url, .favorite) == nil {
             guard let v = try? url.resourceValues(forKeys: Set(keys)), v.isRegularFile == true else { continue }
             // Use the later of the two dates, so a clip you edited recently isn't treated as old.
             let date = [v.creationDate, v.contentModificationDate].compactMap { $0 }.max() ?? now

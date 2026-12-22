@@ -50,7 +50,7 @@ static class ClipStorage
             count++;
             var date = f.CreationTime > f.LastWriteTime ? f.CreationTime : f.LastWriteTime;
             bool video = f.Extension.Equals(".mp4", StringComparison.OrdinalIgnoreCase) || f.Extension.Equals(".mov", StringComparison.OrdinalIgnoreCase);
-            if (video && !renamed && date < cutoff && ClipTags.Get(f.FullName, ClipTags.Shrunk) == null &&
+            if (video && !renamed && ClipTags.Get(f.FullName, ClipTags.Favorite) == null && date < cutoff && ClipTags.Get(f.FullName, ClipTags.Shrunk) == null &&
                 !string.Equals(f.FullName, busy, StringComparison.OrdinalIgnoreCase))
             {
                 candidates.Add((f.FullName, date));
@@ -109,7 +109,7 @@ static class ClipStorage
                 return 0;
             }
             DateTime created = File.GetCreationTime(path), written = File.GetLastWriteTime(path);
-            ClipTags.Set(tmp, ClipTags.Game, ClipTags.Get(path, ClipTags.Game));
+            ClipTags.Copy(path, tmp, (0, double.MaxValue));
             ClipTags.Set(tmp, ClipTags.Shrunk, "hevc");
             if (!recycle(path)) throw new RewindException("Couldn't move the original to the Recycle Bin, so it was left as it was.");
             try { File.Move(tmp, path); }

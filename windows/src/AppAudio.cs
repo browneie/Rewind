@@ -345,30 +345,7 @@ static class ClipAudio
         var mix = new float[frames * Audio.Channels];
         int shift = RoundTripDelay.Value;
         using (var src = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            foreach (var (a, gain) in parts.Zip(gains))
-            {
-                if (a.Count == 0 || a.AudioConfig == null) continue;
-                using var dec = new AacDecoder(a.AudioConfig, a.SampleRate > 0 ? a.SampleRate : Audio.Rate, a.Channels > 0 ? a.Channels : Audio.Channels);
-                long at = long.MinValue;
-                void Add(long time, float[] pcm)
-                {
-                    if (at == long.MinValue) at = (long)Math.Round(time / 1e7 * Audio.Rate) - shift;
-                    for (int i = 0; i < pcm.Length; i++)
-                    {
-                        long k = at * Audio.Channels + i;
-                        if (k >= 0 && k < mix.Length) mix[k] += pcm[i] * gain;
-                    }
-                    at += pcm.Length / Audio.Channels;
-                }
-                for (int j = 0; j < a.Count && a.Presented(j) < until + 0.25; j++)
-                {
-                    var buf = new byte[a.Sizes[j]];
-                    src.Position = a.Offsets[j];
-                    src.ReadExactly(buf);
-                    dec.Decode(buf, (long)Math.Round(a.Presented(j) * 1e7), Add);
-                }
-                dec.Finish(Add);
-            }
+            foreach (var (a, gain) in parts.Zip(gains)) AddTo(mix, src, a, gain, until, shift);
 
         if (gains.Any(g => g != 1))
             for (int i = 0; i < mix.Length; i++) mix[i] = SoftLimit(mix[i]);
@@ -387,6 +364,49 @@ static class ClipAudio
         };
         for (int k = 0; k < packets.Count; k++) { t.Dts.Add((long)k * Audio.AacFrame); t.Sizes.Add(packets[k].Length); t.Offsets.Add(0); }
         return t;
+    }
+
+    /// Decodes a track and adds it to `mix`, which starts at the clip's start.
+    static void AddTo(float[] mix, FileStream src, Mp4Reader.Track a, float gain, double until, int shift)
+    {
+        if (a.Count == 0 || a.AudioConfig == null) return;
+        using var dec = new AacDecoder(a.AudioConfig, a.SampleRate > 0 ? a.SampleRate : Audio.Rate, a.Channels > 0 ? a.Channels : Audio.Channels);
+        long at = long.MinValue;
+        void Add(long time, float[] pcm)
+        {
+            if (at == long.MinValue) at = (long)Math.Round(time / 1e7 * Audio.Rate) - shift;
+            for (int i = 0; i < pcm.Length; i++)
+            {
+                long k = at * Audio.Channels + i;
+                if (k >= 0 && k < mix.Length) mix[k] += pcm[i] * gain;
+            }
+            at += pcm.Length / Audio.Channels;
+        }
+        for (int j = 0; j < a.Count && a.Presented(j) < until + 0.25; j++)
+        {
+            var buf = new byte[a.Sizes[j]];
+            src.Position = a.Offsets[j];
+            src.ReadExactly(buf);
+            dec.Decode(buf, (long)Math.Round(a.Presented(j) * 1e7), Add);
+        }
+        dec.Finish(Add);
+    }
+
+    /// Every sound track of a clip, from its start, as 16-bit stereo (for SoundPreview). Stops early when `stop` says so.
+    public static short[]?[] DecodeAll(string path, Func<bool> stop)
+    {
+        var r = Mp4Reader.Open(path);
+        double length = r.Video?.PresentedDuration ?? 0;
+        var tracks = r.AudioTracks.ToList();
+        short[]?[] all = new short[tracks.Count][];
+        using var src = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        for (int t = 0; t < tracks.Count && !stop(); t++)
+        {
+            var pcm = new float[(int)Math.Ceiling((length + 0.25) * Audio.Rate) * Audio.Channels];
+            AddTo(pcm, src, tracks[t], 1, length, 0);
+            all[t] = Array.ConvertAll(pcm, x => (short)(Math.Clamp(x, -1f, 1f) * 32767));
+        }
+        return all;
     }
 
     public static int Delay => RoundTripDelay.Value;
