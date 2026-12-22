@@ -126,7 +126,7 @@ static class SelfTest
         return ok;
     }
 
-    static (double Corner, double Rest) Difference(System.Windows.Media.Imaging.BitmapSource a, System.Windows.Media.Imaging.BitmapSource b)
+    static (double Corner, double Others) Difference(System.Windows.Media.Imaging.BitmapSource a, System.Windows.Media.Imaging.BitmapSource b)
     {
         int w = a.PixelWidth, h = a.PixelHeight;
         byte[] pa = new byte[w * h * 4], pb = new byte[w * h * 4];
