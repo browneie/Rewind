@@ -73,6 +73,7 @@ static class SelfTest
         Check(Mp4Muxer.Recover(path) == 0 && !File.Exists(path) && !File.Exists(index), "a recording without video stays behind");
         Record(10);
         using (var f = new FileStream(path, FileMode.Open)) f.SetLength(2_000_000);
+        File.Delete(index); // hidden, and Windows refuses to overwrite a hidden file
         File.WriteAllText(index, "damaged");
         bool refused = false;
         try { Mp4Muxer.Recover(path); } catch (RewindException) { refused = true; }
