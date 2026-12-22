@@ -11,6 +11,9 @@ What changed for users, newest first. Full notes are on the [releases page](http
 - Auto-cleanup leaves clips you renamed alone, whatever you called them.
 - Rewind says so when a slow drive made it skip part of a recording.
 - Long recordings show hours.
+- Windows: Copy can shrink longer clips to fit a small size limit. It used to give up.
+- Windows: notices held back at launch show one after another. Before, only the last one did.
+- Windows: a recording of a game that runs in Java is named after the game, not after what was open when you picked it.
 - Two clips saved in the same second no longer clash.
 - Mac: Instant Replay uses less memory for sound, and long replays use less processor time.
 - Mac: app sound tracks are in time in every player. They were 44 ms late outside Apple's.

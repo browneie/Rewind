@@ -249,12 +249,12 @@ static class SelfTest
             try
             {
                 var (decoded, outRate, outChannels) = DecodeFloat(path);
-                // Find the decoder's delay, then compare.
+                // Find the decoder's delay, then compare. In all channels: the first is a plain tone, which matches itself every 48 samples.
                 int best = 0; double bestCorr = double.MinValue;
                 for (int delay = 0; delay < 2400; delay++)
                 {
                     double corr = 0;
-                    for (int i = 0; i < rate / 2 && (i + delay) * channels < decoded.Length; i++) corr += pcm[i * channels] * decoded[(i + delay) * channels];
+                    for (int i = 0; i < rate / 2 * channels && i + delay * channels < decoded.Length; i++) corr += pcm[i] * decoded[i + delay * channels];
                     if (corr > bestCorr) { bestCorr = corr; best = delay; }
                 }
                 double signal = 0, noise = 0;

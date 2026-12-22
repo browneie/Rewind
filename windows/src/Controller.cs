@@ -369,7 +369,8 @@ sealed class Controller
     {
         string? app = IsCapturing ? engine.CapturedApp
             : settings.CaptureAppId.Length > 0 && settings.CaptureAppName.Length > 0 && AppTarget.IsRunning(settings.CaptureAppId)
-                ? settings.CaptureAppName : null;
+                // Its window's name now: the same program can be another game than when it was chosen (javaw.exe).
+                ? AppTarget.FindWindow(settings.CaptureAppId)?.Name ?? settings.CaptureAppName : null;
         return app != null && settings.ClipPrefix(app) is { } prefix ? prefix : fallback;
     }
 

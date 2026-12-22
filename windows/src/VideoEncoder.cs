@@ -85,7 +85,8 @@ sealed class VideoEncoder : IDisposable
         this.onFrame = onFrame;
         this.tuning = tuning ?? EncoderTuning.For(codec);
         this.realtime = realtime;
-        bitrate = (int)Math.Max(bitrate * this.tuning.BitrateFactor, 500_000);
+        // Recordings never go below 500 kbps. Converting may: a long clip can need less to fit a size limit.
+        bitrate = (int)Math.Max(bitrate * this.tuning.BitrateFactor, realtime ? 500_000 : 100_000);
         Bitrate = bitrate;
         frameDuration = Clock.Second / fps;
         config = new CodecConfig { Codec = codec, Width = width, Height = height, Fps = fps };

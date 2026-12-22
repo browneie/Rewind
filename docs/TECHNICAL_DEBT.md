@@ -6,11 +6,11 @@ Known problems and limits. Add to this when you leave something behind, and move
 
 ## High
 
-### Recording on Windows is untested since the crash-safety change
-- **Where:** `Mp4Muxer.cs`, `Writers.cs`, `Controller.cs`, `App.cs`
-- **What:** the code builds and the recovery test passes on GitHub, but it hasn't recorded on a real PC. Shutdown, a full drive and a killed app haven't been tried there.
+### Restarting and a full drive are untested on a Windows PC
+- **Where:** `App.cs` (`SessionEnding`), `Writers.cs`, `Mp4Muxer.cs`
+- **What:** recording, Instant Replay, a game recording and recovery after a killed app all worked on a GTX 1050 Ti (2026-12-23). Restarting Windows while recording and filling the drive haven't been tried.
 - **Why it matters:** this is the main recording path.
-- **Fix:** run `build.ps1 -SelfTest` on a PC, then try those three by hand before the next release.
+- **Fix:** try both by hand before the next release.
 
 ### The licence of OBS game capture
 - **Where:** `ObsGameCapture.cs`, `windows/README.md`
@@ -19,6 +19,16 @@ Known problems and limits. Add to this when you leave something behind, and move
 - **Fix:** the owner decides: get advice, change the Windows app's licence, or leave the feature out of public builds. It's experimental and off by default.
 
 ## Medium
+
+### One sync check sometimes fails (Windows)
+- **Where:** `SelfTest.Inspect`, on HEVC clips whose sound was mixed again by Trim
+- **What:** on a GTX 1050 Ti the worst marker was 20 ms off in one run, just over the limit, and 10 ms in the next. The cause isn't known, so the limit wasn't raised.
+- **Fix:** run it with `REWIND_SELFTEST_DEBUG=1`, which prints each marker, until it happens again.
+
+### A hitch when a recording switches to game capture (Windows)
+- **Where:** `CaptureEngine.cs`
+- **What:** one measured recording had a 147 ms gap in its first 0.7 seconds, while OBS's hook took over from Desktop Duplication. The game itself didn't stutter.
+- **Fix:** start the file after the switch, if people notice it.
 
 ### FPS loss reported on an NVIDIA 40-series card (Windows)
 - **Where:** probably `EncoderTuning` in `VideoEncoder.cs`
