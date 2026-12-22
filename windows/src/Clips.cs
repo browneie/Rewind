@@ -136,6 +136,9 @@ static class ClipLibrary
             if (!wasRenamed) ClipTags.Set(item.FilePath, ClipTags.Kind, null); // still under its Rewind name
             throw;
         }
+        // Still to be recovered (Mp4Muxer.Recover): its index has to keep the same name.
+        var index = item.FilePath + Mp4Muxer.JournalSuffix;
+        if (File.Exists(index)) File.Move(index, dest + Mp4Muxer.JournalSuffix, overwrite: true);
         return dest;
     }
 

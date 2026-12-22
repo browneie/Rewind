@@ -21,10 +21,16 @@ enum SelfTest {
         let discord = AudioTrack.app("Discord") // an app with a track of its own (AAC, like AppTap's)
         let recorder = LiveRecorder(url: recURL, tracks: [.system, .mic, discord])
         router.recorder = recorder
+        // What a crash 4 seconds in would leave behind, and a recording on a drive that counts as full.
+        let crashURL = dir.appendingPathComponent("selftest-crash.mp4"), fullURL = dir.appendingPathComponent("selftest-full.mp4")
+        for u in [crashURL, fullURL] { try? FileManager.default.removeItem(at: u) }
+        let full = LiveRecorder(url: fullURL, tracks: [], reserve: .max)
+        nonisolated(unsafe) var problems = 0
+        full.onProblem = { _ in problems += 1 }
 
         let encoder: VideoEncoder
         do {
-            encoder = try VideoEncoder(width: w, height: h, fps: fps, codec: .h264, bitrate: 8_000_000) { router.video($0) }
+            encoder = try VideoEncoder(width: w, height: h, fps: fps, codec: .h264, bitrate: 8_000_000) { router.video($0); full.appendVideo(EncodedFrame($0)) }
         } catch { print("FAIL encoder: \(error)"); return 1 }
         recorder.requestKeyframe = { encoder.forceKeyframe() }
         guard let pool = encoder.pixelBufferPool else { print("FAIL no pool"); return 1 }
@@ -67,6 +73,7 @@ enum SelfTest {
                 } else { print("FAIL audio copy"); return 1 }
                 audioFrame += Int64(chunk)
             }
+            if i == fps * 4 { try? FileManager.default.copyItem(at: recURL, to: crashURL) }
             usleep(UInt32(1_000_000 / fps)) // feed in real time for the live recorder
         }
         encoder.flush()
@@ -85,7 +92,16 @@ enum SelfTest {
             done.signal()
         }
         done.wait()
+        full.finish { r in
+            if case .failure(let e) = r { print("FAIL recording on a full drive: \(e)"); failed = true }
+            done.signal()
+        }
+        done.wait()
         if failed { return 1 }
+        let crashed = wait { (try? await AVURLAsset(url: crashURL).load(.duration).seconds) ?? 0 }
+        print(String(format: "after a crash at 4 s: %.1f s left; full drive: told %d time(s)", crashed, problems))
+        if crashed < 1.5 || problems != 1 { print("FAIL interrupted recordings"); failed = true }
+        if formatDuration(59) != "59s" || formatDuration(754) != "12:34" || formatDuration(5403) != "1:30:03" { print("FAIL durations"); failed = true }
 
         print(String(format: "buffered %.2fs (replay length 3s)", buffered))
         for url in [clipURL, recURL] {
@@ -155,7 +171,8 @@ enum SelfTest {
         }
         if let changed {
             print(String(format: "keys drawn: corner changed by %.1f, the rest by %.1f (of 255)", changed.corner, changed.rest))
-            if changed.corner < 8 || changed.rest > 3 { print("FAIL inputs: drawing"); ok = false }
+            // Re-encoding alone moves a flat picture by 2 to 3; the keys move their corner by about 14.
+            if changed.corner < 8 || changed.rest > 5 { print("FAIL inputs: drawing"); ok = false }
         } else { ok = false }
         if !inspect(dest, audioTracks: 3) { ok = false }
         try? FileManager.default.removeItem(at: dest)
@@ -490,6 +507,7 @@ enum SelfTest {
             ("Replay 2026-01-10 at 10.00.00.mp4", 13, false),
             ("Recording in progress.mp4", 40, false), // passed as `keep`
             ("Holiday video.mp4", 99, false),
+            ("Replay best clutch.mp4", 99, false),                   // renamed
             ("Replay notes.txt", 99, false),
             (".mixing-ABC.mp4", 99, false),
             ("Roblox 2026-01-01 at 10.00.00 (trimmed).mp4", 20, true), // app name Rewind used

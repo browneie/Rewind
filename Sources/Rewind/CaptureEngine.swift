@@ -117,6 +117,7 @@ final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
             enc.invalidate()
             throw error
         }
+        guard stream === s else { throw RewindError("Capture stopped as it started.") }
         capturedApp = target.appName
         if sig.systemAudio {
             appAudio = AppAudioWatcher(skipping: target.pids, onSample: { [weak self] sample, track in
@@ -177,6 +178,9 @@ final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         self.stream = nil
         encoder?.invalidate()
         encoder = nil
+        appAudio?.stop() // the apps' sound comes through Core Audio, which doesn't stop with the stream
+        appAudio = nil
+        capturedApp = nil
         onStop?(error)
     }
 

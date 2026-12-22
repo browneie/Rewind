@@ -130,11 +130,13 @@ final class Updater: ObservableObject {
             do {
                 let newApp = try await Self.downloadAndVerify(release)
                 state = .installing
+                // Here rather than while quitting: waiting inside this task would block the save it waits for.
+                await Controller.shared.finishSaves()
                 try Self.launchSwap(newApp: newApp, dest: dest)
                 Toast.show("Installing Rewind \(release.version)", "Rewind will reopen in a moment.",
                            icon: "arrow.triangle.2.circlepath", tint: Theme.accent)
                 try? await Task.sleep(for: .milliseconds(800))
-                NSApp.terminate(nil) // finishes a running recording first, then the helper swaps and relaunches
+                NSApp.terminate(nil) // then the helper swaps and relaunches
             } catch {
                 fail("Update failed: \(error.localizedDescription)")
             }

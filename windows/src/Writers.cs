@@ -106,10 +106,22 @@ sealed class LiveRecorder
     long start, lastPts;
     Exception? failure;
     int waitingForKey;
+    /// Called once, from the recorder's thread, when the recording has to stop: the drive is nearly full or can't be written.
+    public Action<string>? OnProblem { get; set; }
+    /// Recording stops with this much room left, enough to finish the file.
+    public const long Reserve = 500_000_000;
+    readonly long reserve;
+    bool reported, skipping;
+    // Frames waiting for a drive that can't keep up; past this, frames are left out instead of filling the memory.
+    const long MostQueued = 256_000_000;
+    long queued;
+    /// Frames left out because the drive couldn't keep up.
+    public int Dropped { get; private set; }
 
-    public LiveRecorder(string path, IReadOnlyCollection<AudioTrack> tracks, bool mixMic)
+    public LiveRecorder(string path, IReadOnlyCollection<AudioTrack> tracks, bool mixMic, long reserve = Reserve)
     {
         Path = path;
+        this.reserve = reserve;
         groups = ClipWriter.AudioTracks(tracks, mixMic);
         thread = new Thread(Run) { IsBackground = true, Name = "Rewind recorder" };
         thread.Start();
@@ -117,7 +129,27 @@ sealed class LiveRecorder
 
     public void AppendVideo(EncodedFrame frame)
     {
-        if (!queue.IsAddingCompleted) try { queue.Add(frame); } catch (InvalidOperationException) { }
+        long waiting = Interlocked.Read(ref queued);
+        // The frames after a missing one build on it, so skip ahead to a keyframe.
+        if (waiting > MostQueued) skipping = true;
+        else if (skipping && frame.IsKey && waiting < MostQueued / 2) skipping = false;
+        if (skipping) { Dropped++; return; }
+        if (queue.IsAddingCompleted) return;
+        try { queue.Add(frame); Interlocked.Add(ref queued, frame.Size); } catch (InvalidOperationException) { }
+    }
+
+    void Problem(string message)
+    {
+        if (reported) return;
+        reported = true;
+        OnProblem?.Invoke(message);
+    }
+
+    /// Room left on the drive `path` is on; null when it doesn't say (network folders).
+    public static long? FreeSpace(string path)
+    {
+        try { return new DriveInfo(System.IO.Path.GetPathRoot(System.IO.Path.GetFullPath(path))!).AvailableFreeSpace; }
+        catch { return null; }
     }
 
     public void AppendAudio(AudioChunk chunk, AudioTrack track)
@@ -143,11 +175,21 @@ sealed class LiveRecorder
     {
         try
         {
-            long lastPump = 0;
+            long lastPump = 0, lastCheck = Clock.Now, lastFlush = lastCheck;
             while (!queue.IsCompleted)
             {
-                if (queue.TryTake(out var item, 250) && failure == null) Handle(item);
+                if (queue.TryTake(out var item, 250))
+                {
+                    if (item is EncodedFrame f) Interlocked.Add(ref queued, -f.Size);
+                    if (failure == null) Handle(item);
+                }
                 long now = Clock.Now;
+                if (now - lastCheck >= 2 * Clock.Second)
+                {
+                    lastCheck = now;
+                    if (FreeSpace(Path) < reserve) Problem("The drive is almost full");
+                }
+                if (failure == null && mp4 != null && now - lastFlush >= 5 * Clock.Second) { mp4.Flush(); lastFlush = Clock.Now; }
                 if (failure == null && audio != null && now - lastPump >= Clock.Second / 4)
                 {
                     lastPump = now;
@@ -168,8 +210,22 @@ sealed class LiveRecorder
         }
         catch (Exception e)
         {
-            mp4?.Abort();
-            result.TrySetException(e);
+            Log.Error("recording", e);
+            queue.CompleteAdding();
+            Problem(e.Message);
+            if (mp4 == null) { result.TrySetException(e); return; }
+            // Keep what was recorded until then.
+            mp4.Keep();
+            try
+            {
+                double seconds = Mp4Muxer.Recover(Path);
+                if (seconds > 0) result.TrySetResult(seconds); else result.TrySetException(e);
+            }
+            catch (Exception r)
+            {
+                Log.Error("finishing a recording that was cut off", r);
+                result.TrySetException(new RewindException(e.Message + " Rewind will try to finish the recording the next time it opens."));
+            }
         }
         finally
         {
@@ -190,8 +246,8 @@ sealed class LiveRecorder
         }
         catch (Exception e)
         {
-            Log.Error("recording", e);
             failure = e;
+            queue.CompleteAdding(); // the rest can't be written; Run finishes what there is
         }
     }
 

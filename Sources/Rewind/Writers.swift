@@ -7,6 +7,8 @@ import CoreMedia
 enum ClipWriter {
     static func write(_ snap: ReplaySnapshot, to url: URL,
                       completion: @escaping @Sendable (Result<Double, Error>) -> Void) {
+        // Written under a hidden name and renamed when done, so a half-written file never shows up as a clip.
+        let tmp = url.deletingLastPathComponent().appendingPathComponent(".saving-\(UUID().uuidString).mp4")
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 guard let k = snap.video.firstIndex(where: \.isKey),
@@ -16,7 +18,7 @@ enum ClipWriter {
                 let frames = Array(snap.video[k...])
                 let start = frames[0].pts, end = frames[frames.count - 1].pts
 
-                let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+                let writer = try AVAssetWriter(outputURL: tmp, fileType: .mp4)
                 writer.shouldOptimizeForNetworkUse = true
                 let vin = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: videoFormat)
                 vin.expectsMediaDataInRealTime = false
@@ -61,15 +63,18 @@ enum ClipWriter {
                 }
                 group.notify(queue: .global()) {
                     writer.finishWriting {
-                        if writer.status == .completed {
+                        do {
+                            guard writer.status == .completed else { throw writer.error ?? RewindError("Writing the clip failed.") }
+                            try FileManager.default.moveItem(at: tmp, to: url)
                             completion(.success((end - start).seconds))
-                        } else {
-                            try? FileManager.default.removeItem(at: url)
-                            completion(.failure(writer.error ?? RewindError("Writing the clip failed.")))
+                        } catch {
+                            try? FileManager.default.removeItem(at: tmp)
+                            completion(.failure(error))
                         }
                     }
                 }
             } catch {
+                try? FileManager.default.removeItem(at: tmp)
                 completion(.failure(error))
             }
         }
@@ -88,6 +93,7 @@ private func audioInput(_ format: CMFormatDescription, aac: Bool, name: String, 
 /// A manual recording that's written to disk as it happens (video passed through, audio → AAC).
 /// It gets a track for each app that had one when it started; apps heard later are only in the clip's own sound
 /// (a file's tracks are fixed once writing starts).
+/// The file's index is written every 2 seconds, so a crash, a power cut or a full drive costs seconds, not the recording.
 final class LiveRecorder: @unchecked Sendable {
     let url: URL
     private let lock = NSLock()
@@ -97,6 +103,17 @@ final class LiveRecorder: @unchecked Sendable {
     private var firstFrameTime: Double?
     /// Asks the encoder for a keyframe so the file can start right away.
     var requestKeyframe: (() -> Void)?
+    /// Called once, from a capture thread, when the recording has to stop: the drive is nearly full or can't be written.
+    var onProblem: (@Sendable (String) -> Void)?
+    /// Recording stops with this much room left, enough to finish the file.
+    static let reserve: Int64 = 500_000_000
+    private let reserve: Int64
+    private var reported = false
+    private var lastSpaceCheck = 0.0
+    private var needsKeyframe = false
+    private var _dropped = 0
+    /// Frames left out because the drive couldn't keep up.
+    var dropped: Int { lock.lock(); defer { lock.unlock() }; return _dropped }
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var audioInputs: [AudioTrack: AVAssetWriterInput] = [:]
@@ -110,8 +127,10 @@ final class LiveRecorder: @unchecked Sendable {
         return startPTS.isValid && lastPTS.isValid ? (startPTS.seconds, lastPTS.seconds) : nil
     }
 
-    init(url: URL, tracks: Set<AudioTrack>, knownFormats: [AudioTrack: CMFormatDescription] = [:], soundName: String = SoundNames.all) {
+    init(url: URL, tracks: Set<AudioTrack>, knownFormats: [AudioTrack: CMFormatDescription] = [:], soundName: String = SoundNames.all,
+         reserve: Int64 = LiveRecorder.reserve) {
         self.url = url
+        self.reserve = reserve
         self.wantedTracks = tracks
         self.soundName = soundName
         self.formats = knownFormats.filter { tracks.contains($0.key) }
@@ -128,11 +147,42 @@ final class LiveRecorder: @unchecked Sendable {
             let haveAll = wantedTracks.allSatisfy { formats[$0] != nil }
             guard haveAll || now - firstFrameTime! > 1.0 else { return }
             do { try makeWriter(videoFormat: fmt, start: frame.pts) } catch {
-                failure = error; finished = true; return
+                failure = error; finished = true; problem(error.localizedDescription); return
             }
         }
-        guard let vin = videoInput, vin.isReadyForMoreMediaData else { return }
-        if vin.append(frame.sample) { lastPTS = frame.pts } else { failure = writer?.error }
+        guard let vin = videoInput, let writer else { return }
+        let now = CACurrentMediaTime()
+        if now - lastSpaceCheck > 2 {
+            lastSpaceCheck = now
+            if let free = Self.freeSpace(url), free < reserve { problem("The drive is almost full") }
+        }
+        guard writer.status == .writing else {
+            failure = failure ?? writer.error
+            problem(writer.error?.localizedDescription ?? "The recording can't be written")
+            return
+        }
+        // The frames after a missing one build on it, so skip ahead to the next keyframe instead of saving a broken picture.
+        if !vin.isReadyForMoreMediaData || needsKeyframe && !frame.isKey {
+            _dropped += 1
+            if !needsKeyframe { needsKeyframe = true; requestKeyframe?() }
+            return
+        }
+        needsKeyframe = false
+        if vin.append(frame.sample) { lastPTS = frame.pts } else { failure = writer.error }
+    }
+
+    /// Call with the lock held.
+    private func problem(_ message: String) {
+        guard !reported else { return }
+        reported = true
+        onProblem?(message)
+    }
+
+    /// Room left on the drive `url` is on; nil when it doesn't say (some network drives report 0).
+    static func freeSpace(_ url: URL) -> Int64? {
+        var s = statfs()
+        guard statfs(url.deletingLastPathComponent().path, &s) == 0, s.f_bavail > 0 else { return nil }
+        return Int64(s.f_bavail) * Int64(s.f_bsize)
     }
 
     func appendAudio(_ sample: CMSampleBuffer, track: AudioTrack) {
@@ -152,6 +202,7 @@ final class LiveRecorder: @unchecked Sendable {
 
     private func makeWriter(videoFormat: CMFormatDescription, start: CMTime) throws {
         let w = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        w.movieFragmentInterval = CMTime(value: 2, timescale: 1)
         let vin = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: videoFormat)
         vin.expectsMediaDataInRealTime = true
         guard w.canAdd(vin) else { throw RewindError("Can't write this video format to MP4.") }
@@ -178,9 +229,7 @@ final class LiveRecorder: @unchecked Sendable {
         guard let w = writer, w.status == .writing else {
             let err = failure ?? writer?.error ?? RewindError("No video was captured.")
             lock.unlock()
-            if let w = writer { w.cancelWriting() }
-            try? FileManager.default.removeItem(at: url)
-            completion(.failure(err))
+            salvage(err, completion)
             return
         }
         videoInput?.markAsFinished()
@@ -189,7 +238,18 @@ final class LiveRecorder: @unchecked Sendable {
         lock.unlock()
         w.finishWriting {
             if w.status == .completed { completion(.success(length)) }
-            else { completion(.failure(w.error ?? RewindError("Writing the recording failed."))) }
+            else { self.salvage(w.error ?? RewindError("Writing the recording failed."), completion) }
+        }
+    }
+
+    /// The file couldn't be finished: keeps what was written up to the last index, if it plays.
+    private func salvage(_ error: Error, _ completion: @escaping @Sendable (Result<Double, Error>) -> Void) {
+        let url = self.url, recorded = span.map { $0.end - $0.start } ?? 0
+        Task {
+            let length = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0
+            if length > 0 { completion(.success(length)); return }
+            if recorded < 4 { try? FileManager.default.removeItem(at: url) } // too short to have an index yet: nothing in it plays
+            completion(.failure(error))
         }
     }
 }

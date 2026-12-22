@@ -63,8 +63,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        if controller.recording { controller.stopRecording(); RunLoop.main.run(until: Date().addingTimeInterval(1)) }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard controller.recording || controller.savesInFlight > 0 else { return .terminateNow }
+        Toast.show("Finishing your clip", "Rewind quits when it's saved.", icon: "hourglass", tint: Theme.accent, duration: 30)
+        Task { await controller.finishSaves(); sender.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
     }
 
     private func registerHotkeys(reportConflicts: Bool) {

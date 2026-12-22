@@ -1,7 +1,7 @@
 import Foundation
 
 /// Moves old Rewind clips and screenshots to the Trash. Only touches files Rewind named itself
-/// ("Replay …", "Recording …", "Screenshot …"), never anything else in the folder.
+/// ("Replay <date> at <time>…" and so on) and that weren't renamed since, never anything else in the folder.
 enum Cleanup {
     static let dayOptions = [1, 3, 7, 14, 30, 60, 90]
 
@@ -18,6 +18,13 @@ enum Cleanup {
         return appPrefixes.contains { p in
             name.hasPrefix(p + " ") && startsWithStamp(name.dropFirst(p.count + 1))
         }
+    }
+
+    /// Still has the name Rewind gave it, date and all. A clip renamed to "Replay best clutch" doesn't.
+    static func isAutoNamed(_ url: URL, appPrefixes: [String] = []) -> Bool {
+        let name = url.lastPathComponent
+        return isRewindFile(name, appPrefixes: appPrefixes) && ClipTags.get(url, .kind) == nil
+            && (builtInPrefixes + appPrefixes).contains { name.hasPrefix($0 + " ") && startsWithStamp(name.dropFirst($0.count + 1)) }
     }
 
     static func startsWithStamp<S: StringProtocol>(_ s: S) -> Bool {
@@ -42,7 +49,7 @@ enum Cleanup {
                                                       options: [.skipsHiddenFiles]) else { return Result() }
         let kept = Set(keep.map(\.standardizedFileURL))
         var result = Result()
-        for url in files where isRewindFile(url.lastPathComponent, appPrefixes: appPrefixes) && !kept.contains(url.standardizedFileURL)
+        for url in files where isAutoNamed(url, appPrefixes: appPrefixes) && !kept.contains(url.standardizedFileURL)
             && ClipTags.get(url, .favorite) == nil {
             guard let v = try? url.resourceValues(forKeys: Set(keys)), v.isRegularFile == true else { continue }
             // Use the later of the two dates, so a clip you edited recently isn't treated as old.

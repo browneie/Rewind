@@ -30,6 +30,13 @@ static class Program
             return 0;
         }
 
+        int basic = Array.IndexOf(args, "--selftest-basic");
+        if (basic >= 0)
+        {
+            if (!Console.IsOutputRedirected) Native.AttachConsole(-1);
+            try { return SelfTest.RunBasic(args.Length > basic + 1 ? Path.GetFullPath(args[basic + 1]) : Path.Combine(Path.GetTempPath(), "rewind-selftest")); }
+            catch (Exception e) { Console.WriteLine($"FAIL: {e}"); return 1; }
+        }
         int i = Array.IndexOf(args, "--selftest");
         if (i >= 0)
         {

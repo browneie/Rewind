@@ -6,12 +6,83 @@ namespace Rewind;
 
 static class SelfTest
 {
+    /// The parts that need no graphics card or sound, for GitHub's Windows machines.
+    public static int RunBasic(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        bool ok = TestRecovery(dir);
+        ok &= TestCleanup(dir);
+        ok &= TestGames(dir);
+        ok &= TestRename(dir);
+        ok &= TestInputs();
+        ok &= TestPhone(dir);
+        ok &= TestGif();
+        Console.WriteLine(ok ? "basic selftest passed" : "basic selftest FAILED");
+        return ok ? 0 : 1;
+    }
+
+    /// A recording that was cut off is finished from its index, up to the last sample that made it to the drive.
+    static bool TestRecovery(string dir)
+    {
+        bool ok = true;
+        void Check(bool good, string what) { if (!good) { Console.WriteLine("FAIL recovery: " + what); ok = false; } }
+        var path = Path.Combine(dir, "selftest-cut-off.mp4");
+        var index = path + Mp4Muxer.JournalSuffix;
+        var config = new CodecConfig
+        {
+            Codec = VideoCodec.H264, Width = 640, Height = 360, Fps = 60,
+            Sps = new byte[] { 0x67, 0x42, 0x00, 0x1E, 0x95 }, Pps = new byte[] { 0x68, 0xCE, 0x3C, 0x80 },
+        };
+        static byte[] Frame(int i) => Enumerable.Repeat((byte)i, 100 + i).ToArray();
+        void Record(int frames)
+        {
+            var m = new Mp4Muxer(path, fastStart: false);
+            int v = m.AddVideo(config), a = m.AddAudio(Audio.Rate, Audio.Channels, Audio.Bitrate, Audio.AacConfig, name: "All sound");
+            for (int i = 0; i < frames; i++)
+            {
+                m.Write(a, new byte[] { 1, 2, 3 }, i * Audio.AacFrame, true);
+                m.Write(v, Frame(i), i * 1500, i % 30 == 0);
+                if (i == 60) m.Flush();
+            }
+            m.Keep(); // as a crash leaves it: no index in the file
+        }
+
+        File.Delete(index); // from a run that failed
+        Record(120);
+        bool opened = true;
+        try { Mp4Reader.Open(path); } catch (RewindException) { opened = false; }
+        Check(!opened, "the cut-off file already opens, so this tests nothing");
+        using (var f = new FileStream(path, FileMode.Open)) f.SetLength(f.Length - 1); // the last frame isn't wholly there
+        double seconds = Mp4Muxer.Recover(path);
+        var r = Mp4Reader.Open(path);
+        var bytes = File.ReadAllBytes(path);
+        Check(Math.Abs(seconds - 119 / 60.0) < 0.01 && r.Video!.Count == 119, $"{seconds:F2}s, {r.Video!.Count} frames");
+        Check(r.Video.Width == 640 && r.Video.Sps!.SequenceEqual(config.Sps!) && r.Video.IsSync(90) && !r.Video.IsSync(91), "video setup");
+        Check(r.AudioTracks.Single() is { Name: "All sound", Count: 120 }, "sound track");
+        Check(Enumerable.Range(0, 119).All(i => bytes.AsSpan((int)r.Video.Offsets[i], r.Video.Sizes[i]).SequenceEqual(Frame(i))), "frames moved");
+        Check(!File.Exists(index), "the index is still there");
+        File.WriteAllText(index, "left over");
+        Check(Mp4Muxer.Recover(path) > 1.9 && File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes) && !File.Exists(index), "a finished file was changed");
+
+        Record(100);
+        using (var f = new FileStream(index, FileMode.Open)) f.SetLength(f.Length - 5); // the index was cut off too
+        Mp4Muxer.Recover(path);
+        Check(Mp4Reader.Open(path).Video!.Count == 99, "cut-off index");
+
+        Record(0);
+        Check(Mp4Muxer.Recover(path) == 0 && !File.Exists(path) && !File.Exists(index), "a recording without video stays behind");
+        Check(Format.Duration(59) == "59s" && Format.Duration(754) == "12:34" && Format.Duration(5403) == "1:30:03", "durations");
+        Console.WriteLine("recovering a cut-off recording: " + (ok ? "ok" : "failed"));
+        return ok;
+    }
+
     public static int Run(string dir)
     {
         Directory.CreateDirectory(dir);
         MF.Startup();
         bool ok = RunCodec(dir, VideoCodec.H264, 1280, 720, 60, seconds: 5, full: true);
         ok &= RunCodec(dir, VideoCodec.Hevc, 1920, 1080, 60, seconds: 4, full: false);
+        ok &= TestRecovery(dir);
         ok &= TestCleanup(dir);
         ok &= TestGames(dir);
         ok &= TestRename(dir);
@@ -622,6 +693,7 @@ static class SelfTest
             ("Replay 2026-01-10 at 10.00.00.mp4", 13, false),
             ("Recording in progress.mp4", 40, false),               // passed as `keep`
             ("Holiday video.mp4", 99, false),
+            ("Replay best clutch.mp4", 99, false),                   // renamed
             ("Replay notes.txt", 99, false),
             (".mixing-ABC.mp4", 99, false),
             ("Roblox 2026-01-01 at 10.00.00 (trimmed).mp4", 20, true), // app name Rewind used

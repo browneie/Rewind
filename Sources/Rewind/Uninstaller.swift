@@ -98,15 +98,9 @@ enum Uninstaller {
     // MARK: Removing
 
     static func run(_ p: Plan) {
-        let c = Controller.shared
-        if c.recording { c.stopRecording() } // saved like a normal stop
         OverlayController.shared.hide()
         Task {
-            // Let replays and recordings finish writing and mixing (2 minutes at most).
-            var waited = 0.0
-            while Controller.shared.savesInFlight > 0 && waited < 120 {
-                try? await Task.sleep(for: .milliseconds(200)); waited += 0.2
-            }
+            await Controller.shared.finishSaves() // a recording is saved like a normal stop
             finish(p)
         }
     }

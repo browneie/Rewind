@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace Rewind;
 
 /// Moves old Rewind clips and screenshots to the Recycle Bin. Only touches files Rewind named itself
-/// ("Replay …", "Recording …", "Screenshot …", or "<app> <date> at <time>…"), never anything else in the folder.
+/// ("Replay <date> at <time>…" and so on) and that weren't renamed since, never anything else in the folder.
 static class Cleanup
 {
     public static readonly int[] DayOptions = { 1, 3, 7, 14, 30, 60, 90 };
@@ -21,6 +21,15 @@ static class Cleanup
         if (BuiltInPrefixes.Any(p => name.StartsWith(p + " ", StringComparison.Ordinal))) return true;
         return (appPrefixes ?? Array.Empty<string>()).Any(p =>
             name.StartsWith(p + " ", StringComparison.Ordinal) && Stamp.IsMatch(name[(p.Length + 1)..]));
+    }
+
+    /// Still has the name Rewind gave it, date and all. A clip renamed to "Replay best clutch" doesn't.
+    static bool IsAutoNamed(string path, List<string> appPrefixes)
+    {
+        var name = Path.GetFileName(path);
+        return IsRewindFile(name, appPrefixes) && ClipTags.Get(path, ClipTags.Kind) == null
+            && !File.Exists(path + Mp4Muxer.JournalSuffix) // cut off, and still to be recovered
+            && BuiltInPrefixes.Concat(appPrefixes).Any(p => name.StartsWith(p + " ", StringComparison.Ordinal) && Stamp.IsMatch(name[(p.Length + 1)..]));
     }
 
     /// "Roblox" for "Roblox 2026-11-13 at 16.53.58.mp4"; null for built-in names or no date stamp.
@@ -44,7 +53,7 @@ static class Cleanup
         foreach (var path in Directory.EnumerateFiles(dir))
         {
             var info = new FileInfo(path);
-            if ((info.Attributes & FileAttributes.Hidden) != 0 || !IsRewindFile(info.Name, prefixes) || kept.Contains(info.FullName)) continue;
+            if ((info.Attributes & FileAttributes.Hidden) != 0 || !IsAutoNamed(path, prefixes) || kept.Contains(info.FullName)) continue;
             // The later of the two dates, so a clip you edited recently isn't treated as old.
             var date = info.CreationTime > info.LastWriteTime ? info.CreationTime : info.LastWriteTime;
             if (date >= cutoff || ClipTags.Get(path, ClipTags.Favorite) != null) continue;
