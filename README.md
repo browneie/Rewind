@@ -101,6 +101,8 @@ Builds are signed with a "Rewind Release" certificate from your keychain (not in
 
 If something goes wrong, `~/Library/Logs/Rewind/rewind.log` says what happened. It stays on your Mac, and names apps you captured and clips, so look through it before you share it.
 
+Changing the code? Start with [AGENTS.md](AGENTS.md): the rules, and where everything about how Rewind works is written down.
+
 ### Releasing
 
 The Windows files are built before anyone can see the release, so a failed build never leaves a release without them:

@@ -1,0 +1,102 @@
+# Changelog
+
+What changed for users, newest first. Full notes are on the [releases page](https://github.com/browneie/Rewind/releases).
+
+## Unreleased
+
+- Recordings survive a full drive, a crash or a power cut. Before, the whole recording was lost.
+- Quitting and updating wait for clips to finish saving. On Windows, so does shutting down, for a few seconds.
+- Recording stops with about 500 MB left on the drive, and says why.
+- Instant Replay turns itself back on if capture stops unexpectedly.
+- Auto-cleanup leaves clips you renamed alone, whatever you called them.
+- Rewind says so when a slow drive made it skip part of a recording.
+- Long recordings show hours.
+- Two clips saved in the same second no longer clash.
+- Mac: Instant Replay uses less memory for sound, and long replays use less processor time.
+- Mac: app sound tracks are in time in every player. They were 44 ms late outside Apple's.
+- Mac: a log at `~/Library/Logs/Rewind/rewind.log`.
+
+## 2.6.0 (2026-12-22)
+
+- Phone access, keys and clicks on clips, session recap, save as GIF, save frame, favourites, settings per game, undo delete, dragging clips out of the overlay.
+- The player plays the sounds and volumes you've picked while you trim.
+- Mac: fixed Trim being greyed out until you moved a handle.
+
+## 2.5.0 (2026-12-22)
+
+- A volume slider for each sound in Trim.
+
+## 2.4.0 (2026-12-02)
+
+- Save as MP3.
+
+## 2.3.1 (2026-11-30)
+
+- More clips in the Sidebar, and View all.
+- Windows: Minecraft clips are grouped as Minecraft.
+- Mac: fixed a shadow behind thumbnails in the light Sidebar.
+- Mac: signed with a new certificate, so 2.3.0 and earlier have to be updated by hand once.
+
+## 2.3.0 (2026-11-22)
+
+- Clips grouped by game, renaming, storage meter and Free up space, a wider Sidebar.
+- Fixed an invisible hotkey in the Sidebar with a white accent colour.
+
+## 2.2.0 (2026-11-22)
+
+- A sound track for every app, and picking sounds in Trim.
+- Classic's gallery, settings and notices match its look.
+- Switching apps closes the overlay.
+- Windows: experimental game capture through OBS Studio.
+
+## 2.1.0 (2026-11-21)
+
+- Copy to share, with a size limit.
+- Windows installers are built and signed on GitHub.
+
+## 2.0.0 (2026-11-15)
+
+- First full release for Windows. No changes on the Mac.
+
+## 1.7.1 (2026-11-15, Windows pre-release)
+
+- Rewind's windows show up in screen shares again.
+
+## 1.7.0 (2026-11-15)
+
+- Console and Sidebar layouts, settings inside the overlay, converting while trimming, custom frame rate. The Tiles layout was removed.
+
+## 1.6.0 (2026-11-15)
+
+- Automatic updates, and a .dmg to install from.
+
+## 1.5.0 (2026-11-14)
+
+- Choose which display to record.
+
+## 1.4.1 (2026-11-13)
+
+- Replay icon that shows the length, custom colour picker, notices in your colours.
+
+## 1.4.0 (2026-11-13)
+
+- Three overlay layouts, accent colour, player size, custom bitrate.
+- Less effect on fullscreen games.
+
+## 1.3.0 (2026-11-13)
+
+- Preview and trim clips in the overlay. Clips named after the app.
+- Rewind's own windows stay out of clips.
+
+## 1.2.0 (2026-11-13)
+
+- Auto-cleanup, and removing a hotkey.
+- Fixed the Settings window opening 2 pixels wide.
+
+## 1.1.0 (2026-11-13)
+
+- Capture one app, mix the mic into the main track, app icon.
+
+## 1.0.0 (2026-11-13)
+
+- First release: Instant Replay, recording, screenshots and the overlay, for macOS.
