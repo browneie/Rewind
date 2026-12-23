@@ -2,7 +2,7 @@
 
 What changed for users, newest first. Full notes are on the [releases page](https://github.com/browneie/Rewind/releases).
 
-## Unreleased
+## 2.7.0 (2026-12-23)
 
 - Long replays: go back hours instead of 20 minutes. Older footage of your games is kept on the drive, up to a limit you set. Off by default. **Save more** in the overlay saves a longer stretch, or an earlier game.
 - Rewind points out clips that are mostly the same footage, so you can compare them and delete one.

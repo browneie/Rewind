@@ -89,11 +89,11 @@ Known problems and limits. Add to this when you leave something behind, and move
 
 | When | What |
 |---|---|
-| Unreleased | a full drive or a crash lost the whole recording |
-| Unreleased | quitting, updating or shutting down could cut off a save |
-| Unreleased | cleanup could take clips renamed to something like "Replay best clutch" |
-| Unreleased | trimming the Mac replay's sound got slower the longer the replay was: 3.3% of a core per track at 20 minutes, 17% at an hour, now about nothing |
-| Unreleased | the Mac kept system sound and mic uncompressed: 23 MB a minute per track, now about 1.4 |
-| Unreleased | app sound tracks from the Mac were 44 ms late in players not made by Apple |
-| Unreleased | the Mac app had no log, and no build or test on GitHub |
-| Unreleased | a slow drive could fill the memory (Windows) or skip frames silently (Mac) |
+| 2.7.0 | a full drive or a crash lost the whole recording |
+| 2.7.0 | quitting, updating or shutting down could cut off a save |
+| 2.7.0 | cleanup could take clips renamed to something like "Replay best clutch" |
+| 2.7.0 | trimming the Mac replay's sound got slower the longer the replay was: 3.3% of a core per track at 20 minutes, 17% at an hour, now about nothing |
+| 2.7.0 | the Mac kept system sound and mic uncompressed: 23 MB a minute per track, now about 1.4 |
+| 2.7.0 | app sound tracks from the Mac were 44 ms late in players not made by Apple |
+| 2.7.0 | the Mac app had no log, and no build or test on GitHub |
+| 2.7.0 | a slow drive could fill the memory (Windows) or skip frames silently (Mac) |
