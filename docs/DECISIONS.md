@@ -4,6 +4,15 @@ Choices that aren't obvious from the code, and why they were made. Add new ones 
 
 Entries marked (inferred) give the likeliest reason from the code and history. Nobody wrote the reason down at the time, so check with the owner before relying on it.
 
+## 2026-12: Long replays only keep games
+Everything on screen goes into a replay, messages and passwords included. In memory that's gone in minutes; on a drive for hours it isn't. So by default only games are written, and "Everything on screen" is a choice that says what it means. Windows doesn't say what's a game, so there anything fullscreen counts unless you turn that off.
+
+## 2026-12: Overlapping replays go by time, not pictures
+Each clip notes when its footage was captured, so comparing two is a subtraction. Comparing the pictures would also cover older clips, at the cost of reading every one of them.
+
+## 2026-12: A backup only adds files
+Unstarring or deleting a clip leaves its copy alone, and a missing folder is never created, because an unplugged drive would then quietly fill the main one. Uploading is left to the synced folder's own app, so Rewind needs no accounts.
+
 ## 2026-12: The Mac compresses system sound and mic as they arrive
 It costs about 0.7% of a core per track, measured, and cuts the memory for sound by about 94%. Recording already compressed them, and saving a replay no longer has to. Apple's file writer only notes AAC's warm-up when each packet carries two markers, one of which isn't documented; the self-test fails if that ever stops working.
 
@@ -20,7 +29,7 @@ Finishing a file needs some room, and a completely full drive causes trouble for
 Any file starting with "Replay " used to count, so a clip renamed to "Replay best clutch" could go to the Trash. The clip list still uses the looser rule, because showing too much does no harm.
 
 ## 2026-12: No infinite replay in memory
-At 50 Mbps an hour is over 20 GB. Longer replays need older footage moved to the drive, which is planned but not built. A special compressed format was rejected: the video is already compressed.
+At 50 Mbps an hour is over 20 GB. Longer replays need older footage moved to the drive, which long replays now do. A special compressed format was rejected: the video is already compressed.
 
 ## 2026-12: Our own MP3 encoder (inferred)
 macOS has none, and neither do some editions of Windows. A library would have been the Mac app's only dependency. At 192 kbps a simple encoder is good enough for game sound.

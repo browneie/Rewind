@@ -11,33 +11,27 @@ enum ClipWriter {
         let tmp = url.deletingLastPathComponent().appendingPathComponent(".saving-\(UUID().uuidString).mp4")
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                guard let k = snap.video.firstIndex(where: \.isKey),
-                      let videoFormat = snap.video[k].sample.formatDescription else {
-                    throw RewindError("Nothing buffered yet.")
-                }
-                let frames = Array(snap.video[k...])
-                let start = frames[0].pts, end = frames[frames.count - 1].pts
+                guard !snap.isEmpty else { throw RewindError("Nothing buffered yet.") }
+                let start = snap.start, end = snap.end
+                let picture = SampleFeed(snap, track: nil, from: start)
+                guard let videoFormat = try picture.first()?.formatDescription else { throw RewindError("Nothing buffered yet.") }
 
                 let writer = try AVAssetWriter(outputURL: tmp, fileType: .mp4)
-                writer.shouldOptimizeForNetworkUse = true
+                // Moving the index to the front means writing the whole file again, which takes too long for a long replay.
+                writer.shouldOptimizeForNetworkUse = snap.older.count < 60
                 let vin = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: videoFormat)
                 vin.expectsMediaDataInRealTime = false
                 guard writer.canAdd(vin) else { throw RewindError("Can't write this video format to MP4.") }
                 writer.add(vin)
 
-                var jobs: [(AVAssetWriterInput, [CMSampleBuffer])] = [(vin, frames.map(\.sample))]
+                var jobs = [(vin, picture)]
                 var audioInputs: [AVAssetWriterInput] = []
                 // The clip's own sound first, then the microphone, then each app's (see SoundNames).
-                for track in snap.audio.keys.sorted() {
-                    let all = snap.audio[track] ?? []
-                    // AAC needs the packets just before the clip to warm up on.
-                    let from = all.first?.isAAC == true ? start - CMTime(value: 4096, timescale: 48_000) : start
-                    var samples = all.filter { $0.presentationTimeStamp >= from && $0.presentationTimeStamp <= end }
-                    var warmUp = CMSampleBuffer.aacWarmUp
-                    for i in samples.indices.prefix(3) { samples[i] = samples[i].markingWarmUp(&warmUp) }
-                    guard let first = samples.first, let fmt = first.formatDescription else { continue }
+                for track in snap.older.reduce(into: Set(snap.audio.keys), { $0.formUnion($1.tracks) }).sorted() {
+                    let sound = SampleFeed(snap, track: track, from: start)
+                    guard let first = try sound.first(), let fmt = first.formatDescription else { continue }
                     let ain = audioInput(fmt, aac: first.isAAC, name: track.name(main: snap.soundName))
-                    if writer.canAdd(ain) { writer.add(ain); jobs.append((ain, samples)); audioInputs.append(ain) }
+                    if writer.canAdd(ain) { writer.add(ain); jobs.append((ain, sound)); audioInputs.append(ain) }
                 }
                 SoundTracks.group(audioInputs, in: writer)
 
@@ -46,25 +40,29 @@ enum ClipWriter {
 
                 let group = DispatchGroup()
                 for (i, job) in jobs.enumerated() {
-                    let (input, samples) = job
+                    let (input, feed) = job
                     group.enter()
-                    var idx = 0
                     var done = false
                     input.requestMediaDataWhenReady(on: DispatchQueue(label: "rewind.clip.\(i)")) {
                         guard !done else { return }
                         while input.isReadyForMoreMediaData {
-                            let ok = idx < samples.count && writer.status == .writing && input.append(samples[idx])
-                            if !ok {
+                            guard let sample = feed.next(), writer.status == .writing, input.append(sample) else {
                                 done = true
                                 input.markAsFinished()
                                 group.leave()
                                 return
                             }
-                            idx += 1
                         }
                     }
                 }
+                let feeds = jobs.map(\.1)
                 group.notify(queue: .global()) {
+                    if let error = feeds.lazy.compactMap(\.error).first {
+                        writer.cancelWriting()
+                        try? FileManager.default.removeItem(at: tmp)
+                        completion(.failure(error))
+                        return
+                    }
                     writer.finishWriting {
                         do {
                             guard writer.status == .completed else { throw writer.error ?? RewindError("Writing the clip failed.") }
@@ -81,6 +79,54 @@ enum ClipWriter {
                 completion(.failure(error))
             }
         }
+    }
+}
+
+/// Hands out one track of a snapshot, from `start` to its end, reading a chunk at a time from the drive.
+/// Used from one queue at a time.
+private final class SampleFeed: @unchecked Sendable {
+    private let track: AudioTrack?
+    private let start: CMTime, end: CMTime
+    private var chunks: ArraySlice<ReplayChunk>
+    private var rest: [CMSampleBuffer]
+    private var loaded: ArraySlice<CMSampleBuffer> = []
+    private var warmUp = CMSampleBuffer.aacWarmUp
+    private(set) var error: Error?
+
+    init(_ snap: ReplaySnapshot, track: AudioTrack?, from start: CMTime) {
+        self.track = track
+        self.start = start
+        end = snap.end
+        chunks = snap.older[...]
+        rest = track.map { snap.audio[$0] ?? [] } ?? snap.video.map(\.sample)
+    }
+
+    /// The next sample, without taking it.
+    func first() throws -> CMSampleBuffer? {
+        while loaded.isEmpty {
+            var next: [CMSampleBuffer]
+            if let chunk = chunks.popFirst() {
+                if let track, !chunk.tracks.contains(track) { continue }
+                next = try chunk.samples(track)
+            } else if !rest.isEmpty {
+                next = rest
+                rest = []
+            } else { return nil }
+            // AAC needs the packets just before the clip to warm up on.
+            let from = track != nil && next.first?.isAAC == true ? start - CMTime(value: 4096, timescale: 48_000) : start
+            next.removeAll { $0.presentationTimeStamp < from || $0.presentationTimeStamp > end }
+            loaded = next[...]
+        }
+        return loaded.first
+    }
+
+    /// nil at the end, or when a chunk can't be read (see `error`).
+    func next() -> CMSampleBuffer? {
+        do {
+            guard let sample = try first() else { return nil }
+            loaded.removeFirst()
+            return track == nil ? sample : sample.markingWarmUp(&warmUp)
+        } catch { self.error = error; return nil }
     }
 }
 

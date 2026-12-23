@@ -8,6 +8,10 @@ static class ClipTags
     public const string Game = "rewind.game", Kind = "rewind.kind", Shrunk = "rewind.shrunk";
     /// "1" on favourites (kept by auto-cleanup and Free up space), and the keys pressed during the clip (InputTrack).
     public const string Favorite = "rewind.favorite", Inputs = "rewind.inputs";
+    /// When its footage starts and ends (ClipSpan).
+    public const string Span = "rewind.span";
+    /// Which folder it's backed up in (Backup), so a renamed clip isn't copied twice.
+    public const string Backup = "rewind.backup";
 
     public static string? Get(string path, string key)
     {
@@ -32,11 +36,50 @@ static class ClipTags
         catch (Exception e) { Log.Error($"clip note {key}", e); }
     }
 
-    /// A trimmed or converted copy keeps its source's game, and the keys pressed in `part` (seconds) if they weren't
-    /// drawn on it.
-    public static void Copy(string from, string to, (double Start, double End)? part = null)
+    /// A trimmed or converted copy of `part` (seconds) keeps its source's game and times, and the keys pressed in it if
+    /// they weren't drawn on it. `replaces`: it takes its source's place (Free up space).
+    public static void Copy(string from, string to, (double Start, double End) part, bool inputs = true, bool replaces = false)
     {
         Set(to, Game, Get(from, Game));
-        if (part is { } p && InputTrack.Parse(Get(from, Inputs))?.Part(p.Start, p.End) is { } keys) Set(to, Inputs, keys.Text);
+        if (ClipSpan.Parse(Get(from, Span)) is { } span) Set(to, Span, (replaces ? span : span.Part(part.Start, part.End)).Text);
+        if (inputs && InputTrack.Parse(Get(from, Inputs))?.Part(part.Start, part.End) is { } keys) Set(to, Inputs, keys.Text);
+    }
+}
+
+/// When a clip's footage starts and ends, in milliseconds since 1970, and whether it was made from another clip (a trim
+/// or conversion). Kept in the clip's `span` note as "start-end", with "-copy" after it for those.
+/// (The Mac app's ClipTags.swift has the same rules.)
+sealed record ClipSpan(long Start, long End, bool IsCopy = false)
+{
+    public static ClipSpan? Parse(string? text)
+    {
+        var p = text?.Split('-');
+        return p != null && (p.Length == 2 || p.Length == 3 && p[2] == "copy") && long.TryParse(p[0], out var s) && long.TryParse(p[1], out var e) && s >= 0 && e > s
+            ? new ClipSpan(s, e, p.Length == 3) : null;
+    }
+
+    public string Text => $"{Start}-{End}{(IsCopy ? "-copy" : "")}";
+
+    public ClipSpan Part(double from, double to) => new(Start + (long)(from * 1000), Math.Min(End, Start + (long)(to * 1000)), true);
+
+    /// How much footage two clips share, in milliseconds.
+    public long Shared(ClipSpan other) => Math.Max(0, Math.Min(End, other.End) - Math.Max(Start, other.Start));
+
+    /// They share at least half of the longer one: likely the same moment saved twice. Never for a clip made from another,
+    /// or for a short clip inside a much longer one.
+    public bool IsMostlySame(ClipSpan other) => !IsCopy && !other.IsCopy && Shared(other) * 2 >= Math.Max(End - Start, other.End - other.Start);
+
+    /// This one was made from (part of) `other`: its times are inside it, give or take a second for keyframes.
+    public bool IsMadeFrom(ClipSpan other) => IsCopy && !other.IsCopy && Start >= other.Start - 1000 && End <= other.End + 1000;
+}
+
+/// Another clip with the same footage: which one, and what to say about it.
+sealed record ClipTwin(ClipItem Other, string Label)
+{
+    public static ClipTwin? Of(ClipItem item, ClipSpan span, List<(ClipItem Item, ClipSpan Span)> all)
+    {
+        if (all.FirstOrDefault(c => span.IsMadeFrom(c.Span)).Item is { } source) return new(source, "Made from " + source.DisplayName);
+        var same = all.Where(c => c.Item != item && span.IsMostlySame(c.Span)).OrderByDescending(c => span.Shared(c.Span)).FirstOrDefault();
+        return same.Item is { } other ? new(other, "Mostly the same as " + other.DisplayName) : null;
     }
 }

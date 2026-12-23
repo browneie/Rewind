@@ -24,11 +24,11 @@ static class Uninstaller
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Rewind"),
     };
 
-    /// Rewind's folders, except one that holds the clips folder (if someone saved clips inside it).
+    /// Rewind's folders, except one that holds the clips folder or the backup (if someone saved clips inside it).
     static IEnumerable<string> OwnDirs()
     {
-        var keep = Path.TrimEndingDirectorySeparator(Settings.Shared.OutputDirectory) + Path.DirectorySeparatorChar;
-        return DataDirs.Where(d => !keep.StartsWith(d + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+        var keep = new[] { Settings.Shared.OutputDirectory, Settings.Shared.BackupFolder }.Select(k => Path.TrimEndingDirectorySeparator(k) + Path.DirectorySeparatorChar);
+        return DataDirs.Where(d => !keep.Any(k => k.StartsWith(d + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)));
     }
 
     static Plan MakePlan()

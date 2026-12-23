@@ -13,13 +13,16 @@ static class ClipWriter
 
     static double Write(ReplaySnapshot snap, string path)
     {
-        int k = snap.Video.FindIndex(f => f.IsKey);
-        if (k < 0) throw new RewindException("Nothing buffered yet.");
-        var frames = snap.Video.GetRange(k, snap.Video.Count - k);
-        var cfg = frames[0].Config;
-        frames = frames.Where(f => ReferenceEquals(f.Config, cfg)).ToList();
-        long start = frames[0].Pts, last = frames[^1].Pts;
-        long end = last + Clock.Second / cfg.Fps;
+        using var held = snap;
+        if (snap.IsEmpty) throw new RewindException("Nothing buffered yet.");
+        var cfg = snap.Older.Count > 0 ? snap.Older[^1].Config : snap.Video[0].Config;
+        long start = snap.Start, last = snap.End, end = last + Clock.Second / cfg.Fps;
+        var parts = snap.Older.Select(c => c.Read()).Append(FootagePart.Of(snap.Video, snap.Audio)).ToList();
+        var frames = new List<(long Pts, int Size, bool IsKey, Func<int, byte[]> Load, int Index)>();
+        foreach (var p in parts)
+            for (int i = 0; i < p.Video.Count; i++)
+                if (p.Video[i].Pts >= start && p.Video[i].Pts <= last) frames.Add((p.Video[i].Pts, p.Video[i].Size, p.Video[i].IsKey, p.LoadVideo, i));
+        if (frames.Count == 0 || !frames[0].IsKey) throw new RewindException("Nothing buffered yet.");
 
         using var mp4 = new Mp4Muxer(path, fastStart: true);
         int vt = mp4.AddVideo(cfg);
@@ -27,24 +30,55 @@ static class ClipWriter
         // Audio: AAC packets only start every 1024 samples (21 ms), so each track starts at the packet nearest the
         // first video frame (within ±10.7 ms, which is all Windows' own players get, as they ignore edit lists)
         // and an edit list makes it exact in players that honour one (ffmpeg, browsers, QuickTime).
-        var tracks = new List<(int track, double lead, byte[][] packets)>();
-        foreach (var a in snap.Audio)
+        // A track runs through every part it's in; two apps with one name are told apart by their order.
+        bool apps = parts.Any(p => p.Sounds.Any(s => s.Info.App && s.Info.Heard));
+        var names = new List<(string Name, bool App, int Nth)>();
+        var byTrack = parts.Select(p =>
         {
-            double startSample = (start - a.Origin) * (double)Audio.Rate / Clock.Second;
-            double endSample = (end - a.Origin) * (double)Audio.Rate / Clock.Second;
+            var seen = new Dictionary<(string, bool), int>();
+            return p.Sounds.ToDictionary(s =>
+            {
+                var k = (s.Info.Name, s.Info.App);
+                int nth = seen[k] = seen.GetValueOrDefault(k) + 1;
+                return (s.Info.Name, s.Info.App, nth);
+            });
+        }).ToList();
+        foreach (var app in new[] { false, true })
+            foreach (var part in byTrack)
+                foreach (var (key, s) in part)
+                    if (key.App == app && s.Info.Heard && !(s.Info.Copy && apps) && !names.Contains(key)) names.Add(key);
+
+        var tracks = new List<(int Track, double Lead, (Func<int, byte[]>? Load, int Index, int Size)[] Packets)>();
+        foreach (var name in names)
+        {
+            var sounds = byTrack.Where(p => p.ContainsKey(name)).Select(p => p[name]).ToList();
+            long origin = sounds[0].Info.Origin;
+            double startSample = (start - origin) * (double)Audio.Rate / Clock.Second;
+            double endSample = (end - origin) * (double)Audio.Rate / Clock.Second;
             long first = (long)Math.Round(startSample / Audio.AacFrame);
             long stop = (long)Math.Ceiling(endSample / Audio.AacFrame);
             double lead = startSample - first * (double)Audio.AacFrame;
-            var byIndex = a.Packets.ToDictionary(p => p.Index, p => p.Data);
-            var data = new byte[Math.Max(stop - first, 0)][];
-            for (long i = first; i < stop; i++)
-                data[i - first] = byIndex.TryGetValue(i, out var d) ? d : AacEncoder.SilentFrame;
-            if (a.Name.Length > 0 && tracks.Count > 0 && !a.Packets.Any(p => p.Index >= first && p.Index < stop)) continue; // an app not heard in this part
+            var data = new (Func<int, byte[]>? Load, int Index, int Size)[Math.Max(stop - first, 0)];
+            bool any = false;
+            foreach (var s in sounds)
+            {
+                // An app that went quiet and came back counts from another moment: its packets go in the nearest place.
+                long shift = (long)Math.Round((s.Info.Origin - origin) * (double)Audio.Rate / Clock.Second / Audio.AacFrame) - first;
+                for (int i = 0; i < s.Packets.Count; i++)
+                {
+                    long at = s.Packets[i].Index + shift;
+                    if (at < 0 || at >= data.Length) continue;
+                    data[at] = (s.Load, i, s.Packets[i].Size);
+                    any = true;
+                }
+            }
+            if (name.App && !any) continue; // an app not heard in this part
             int track = mp4.AddAudio(Audio.Rate, Audio.Channels, Audio.Bitrate, Audio.AacConfig,
-                editMediaTime: (long)Math.Round(Math.Max(lead, 0)), delaySamples: (long)Math.Round(Math.Max(-lead, 0)), name: a.Name);
+                editMediaTime: (long)Math.Round(Math.Max(lead, 0)), delaySamples: (long)Math.Round(Math.Max(-lead, 0)), name: name.Name);
             tracks.Add((track, lead, data));
         }
 
+        Func<int, byte[]> silence = _ => AacEncoder.SilentFrame;
         int vi = 0;
         var ai = new int[tracks.Count];
         while (true)
@@ -53,20 +87,21 @@ static class ClipWriter
             int best = -1; double bestTime = vTime;
             for (int j = 0; j < tracks.Count; j++)
             {
-                if (ai[j] >= tracks[j].packets.Length) continue;
-                double t = (ai[j] * (double)Audio.AacFrame - tracks[j].lead) / Audio.Rate;
+                if (ai[j] >= tracks[j].Packets.Length) continue;
+                double t = (ai[j] * (double)Audio.AacFrame - tracks[j].Lead) / Audio.Rate;
                 if (t < bestTime) { bestTime = t; best = j; }
             }
             if (best < 0 && vi >= frames.Count) break;
             if (best < 0)
             {
                 var f = frames[vi++];
-                mp4.Write(vt, f.Data, Ticks.ToVideo(f.Pts - start), f.IsKey);
+                mp4.Write(vt, f.Size, Ticks.ToVideo(f.Pts - start), f.IsKey, f.Load, f.Index);
             }
             else
             {
                 var (track, _, packets) = tracks[best];
-                mp4.Write(track, packets[ai[best]], (long)ai[best] * Audio.AacFrame, true);
+                var p = packets[ai[best]];
+                mp4.Write(track, p.Load == null ? AacEncoder.SilentFrame.Length : p.Size, (long)ai[best] * Audio.AacFrame, true, p.Load ?? silence, p.Index);
                 ai[best]++;
             }
         }

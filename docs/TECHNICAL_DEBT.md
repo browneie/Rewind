@@ -12,6 +12,17 @@ Known problems and limits. Add to this when you leave something behind, and move
 - **Why it matters:** this is the main recording path.
 - **Fix:** try both by hand before the next release.
 
+### Long replays, the same-footage line and backups haven't run on a Windows PC
+- **Where:** `ReplayBuffer.cs`, `ReplayChunk.cs`, `Writers.cs`, `Controller.cs`, `Backup.cs`
+- **What:** the Mac versions pass their self-tests. The Windows code was written on a Mac without being compiled. On neither system has a long replay been tried in a real game, so its effect on FPS isn't known.
+- **Why it matters:** `ClipWriter` changed, and every replay is saved through it.
+- **Fix:** run `build.ps1 -SelfTest` on a real PC, then play for an hour with it on, save from **Save more**, and compare FPS with it off.
+
+### HDR games (Windows) are switched off
+- **Where:** `ObsGameCapture.cs` (marked `shortcut:`)
+- **What:** game capture can turn HDR frames into normal colour, but nobody has seen the result on an HDR screen. It does nothing unless `REWIND_HDR=1` is set. How the two other capture methods look with HDR on hasn't been checked either.
+- **Fix:** record an HDR game with the switch set, compare it with the screen, then remove the switch. Whites are taken as 203 nits; read Windows' own setting if clips come out dark or bright.
+
 ### The licence of OBS game capture
 - **Where:** `ObsGameCapture.cs`, `windows/README.md`
 - **What:** the file's own note says OBS's hook is GPL-2.0 and that a shared copy of Rewind has to follow the GPL for it. Rewind is MIT. No OBS files are included, so the note may be too strict.
@@ -62,6 +73,8 @@ Known problems and limits. Add to this when you leave something behind, and move
 | `LiveRecorder` (Mac) | apps first heard during a recording get no track of their own; they're still in the main sound | write app sound to a second file and join them at the end |
 | `LiveRecorder` (Mac) | a recording has no sound for its first 0.05 seconds, while AAC warms up (marked `shortcut:`) | keep the last few packets from before it started |
 | `ClipWriter` (Mac) | a replay's sound ends about 0.04 seconds before its picture, because the last packets are still being compressed | flush the encoder when saving |
+| `Backup` | a favourite whose copy you delete from the backup folder isn't copied again | compare with the folder, if people ask |
+| `ClipTags` (`span`) | only clips saved from now on can be pointed out as the same footage | compare the pictures |
 | `PhoneServer` | no limit on connections, and no encryption | a limit is a few lines; encryption needs a different design |
 | `Sound.swift`, `AppAudio.cs` | a big volume boost can sound saturated (marked `shortcut:`) | a look-ahead limiter |
 | `Mp4Muxer.cs` | after a power cut, the last seconds of a repaired recording may be damaged, because the index can reach the drive before the picture does | a larger index buffer, which costs a few seconds in an ordinary crash |

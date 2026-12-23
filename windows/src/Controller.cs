@@ -37,6 +37,12 @@ sealed class Controller
         engine.OnStop = e => ui.BeginInvoke(() => CaptureDied(e));
         engine.OnTargetClosed = () => ui.BeginInvoke(() => { if (!Recording) ScheduleRetarget(0.5, force: true); });
         Router.Replay.Duration = settings.ReplaySeconds;
+        Router.Replay.OnDriveProblem = why =>
+        {
+            Log.Info("long replay: " + why);
+            Toast.Show("Long replays are paused", $"{why}. The last {Format.Duration(settings.ReplaySeconds)} can still be saved.",
+                Sym.Warning, Theme.Orange, duration: 8);
+        };
 
         retargetTimer = new DispatcherTimer(DispatcherPriority.Normal, ui);
         retargetTimer.Tick += (_, _) => { retargetTimer.Stop(); var w = retargetWork; retargetWork = null; w?.Invoke(); };
@@ -64,13 +70,18 @@ sealed class Controller
     /// Clips saved since each game opened, and which program it is, for the session recap.
     readonly Dictionary<string, (string Key, List<string> Clips)> session = new();
 
+    /// A game is in front (or behind the overlay), so nothing heavy should run.
+    public bool Playing { get; private set; } = InputRecorder.GameInFront(Settings.Shared.CaptureAppId);
+
     /// Every 2 seconds: whose settings to use, whether to note keys, and whether a game has closed.
     void WatchGames()
     {
+        if (!overlayVisible) Playing = InputRecorder.GameInFront(settings.CaptureAppId);
         var front = ForegroundGame();
         if (front is { } f && settings.Games.ContainsKey(f.Key)) settings.SetActiveGame(f.Key);
         else if (settings.ActiveGame.Length > 0 && !AppTarget.IsRunning(settings.ActiveGame)) settings.SetActiveGame("");
         UpdateInputs();
+        UpdateLongReplay();
         foreach (var (name, (key, clips)) in session.ToList())
         {
             if (AppTarget.IsRunning(key)) continue;
@@ -84,12 +95,39 @@ sealed class Controller
         }
     }
 
+    /// The game long replays were last told about.
+    (string Name, string Key)? longReplayGame;
+
+    /// Tells the buffer whether replays may go to the drive, and which game is in front.
+    void UpdateLongReplay()
+    {
+        bool on = settings.LongReplay && (ReplayActive || replayRetry != null); // what's kept survives the wait to try again
+        Router.Replay.Long = on ? new LongReplay(settings.LongReplayGB * 1_000_000_000L, LongReplay.DefaultFolder) : null;
+        // The overlay is in front now, but it isn't recorded: the game behind it still counts.
+        if (on && overlayVisible) return;
+        var game = !on || settings.LongReplayEverything ? null : GameForLongReplay();
+        // A game keeps the name it came with: some put the level in their window's title.
+        if (game?.Key != longReplayGame?.Key) longReplayGame = game;
+        Router.Replay.SetInGame(on && settings.LongReplayEverything ? "" : longReplayGame?.Name, Clock.Now);
+    }
+
+    /// This decides what's written to the drive: the app picked in Settings, or with "Treat fullscreen apps as games" on,
+    /// one that fills the captured screen.
+    (string Name, string Key)? GameForLongReplay()
+    {
+        if (ForegroundGame() is not { } g) return null;
+        if (g.Key == settings.CaptureAppId) return g;
+        var hwnd = Native.GetForegroundWindow();
+        return settings.FullscreenAppsAreGames && Native.FillsMonitor(hwnd)
+            && Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST) == Displays.Find(settings.DisplayId)?.Handle ? g : null;
+    }
+
     /// Runs the key recorder only when it's wanted, and has it look only while a game is in front.
     void UpdateInputs()
     {
         var r = InputRecorder.Shared;
         if (!settings.RecordInputs || !IsCapturing) { r.Stop(); return; }
-        r.Keep(settings.ReplaySeconds, recordingClock);
+        r.Keep(settings.LongReplay ? 86_400 : settings.ReplaySeconds, recordingClock);
         r.Watching = !overlayVisible && InputRecorder.GameInFront(settings.CaptureAppId);
         r.Start();
     }
@@ -97,8 +135,14 @@ sealed class Controller
     double? recordingClock;
 
     /// Notes what a saved clip is from.
-    void Tag(string path, (string Name, string Key)? game, InputTrack? inputs)
+    /// `span`: its first and last frame, on the capture clock.
+    void Tag(string path, (string Name, string Key)? game, InputTrack? inputs, (double Start, double End)? span = null)
     {
+        if (span is { } t)
+        {
+            double clock = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - Clock.Seconds(Clock.Now) * 1000;
+            ClipTags.Set(path, ClipTags.Span, new ClipSpan((long)(clock + t.Start * 1000), (long)(clock + t.End * 1000)).Text);
+        }
         ClipTags.Set(path, ClipTags.Game, game?.Name);
         if (inputs != null) ClipTags.Set(path, ClipTags.Inputs, inputs.Text);
         if (game is not { } g || g.Key.Length == 0) return;
@@ -148,17 +192,19 @@ sealed class Controller
     {
         if (ReplayActive) return;
         replayRetries = 0;
+        Router.Replay.Clear();
         BeginReplay();
     }
 
     void BeginReplay()
     {
         replayRetry?.Stop();
-        Router.Replay.Clear();
+        replayRetry = null;
         Router.Replay.Duration = settings.ReplaySeconds;
         Router.Replay.SetAudioGroups(ReplayAudioGroups());
         Router.BufferReplay = true;
         ReplayActive = true;
+        UpdateLongReplay();
         Changed();
         Reconcile(ok =>
         {
@@ -176,12 +222,13 @@ sealed class Controller
         Router.BufferReplay = false;
         Router.Replay.Clear();
         ReplayActive = false;
+        UpdateLongReplay();
         Changed();
         Toast.Show("Instant Replay is off", null, Sym.ReplayOff, Theme.Gray);
         Reconcile();
     }
 
-    public async void SaveReplay()
+    public void SaveReplay()
     {
         if (!ReplayActive)
         {
@@ -190,21 +237,66 @@ sealed class Controller
                 Sym.Warning, Theme.Orange);
             return;
         }
-        var snap = Router.Replay.Snapshot();
-        if (snap.Video.Count <= 1)
+        Save(Router.Replay.Snapshot());
+    }
+
+    /// A longer part of a long replay, from the "Save more" menu.
+    public sealed record LongerSave(string Title, double Seconds, ReplayStretch? Stretch = null);
+
+    /// What can be saved beyond the usual replay: longer lengths of the current footage, then earlier parts, newest first.
+    public List<LongerSave> LongerSaves()
+    {
+        var list = new List<LongerSave>();
+        if (!ReplayActive || !settings.LongReplay) return list;
+        var all = Router.Replay.Stretches();
+        double Length(ReplayStretch p) => Clock.Seconds(p.End - p.Start);
+        string At(long t) => DateTime.Now.AddSeconds(Clock.Seconds(t - Clock.Now)).ToString("t");
+        if (all.Find(p => p.IsCurrent) is { } now && Length(now) is var whole && whole > settings.ReplaySeconds + 5)
+        {
+            foreach (int s in new[] { 300, 600, 1200, 1800, 3600, 7200, 14_400 })
+            {
+                if (s <= settings.ReplaySeconds || s >= whole) continue;
+                var length = s < 3600 ? $"{s / 60} minutes" : s == 3600 ? "hour" : $"{s / 3600} hours";
+                list.Add(new($"Last {length} · {SizeText((long)(now.Bytes * (s / whole)))}", s));
+            }
+            list.Add(new($"All of the last {Format.Duration(whole)} · {SizeText(now.Bytes)}", double.PositiveInfinity));
+        }
+        foreach (var p in all.Where(p => !p.IsCurrent && Length(p) > 5))
+            list.Add(new($"{(p.Game.Length == 0 ? "" : p.Game + ", ")}{At(p.Start)} to {At(p.End)} · {Format.Duration(Length(p))} · {SizeText(p.Bytes)}", Length(p), p));
+        return list;
+    }
+
+    public void Save(LongerSave longer)
+    {
+        if (longer.Stretch is { } part) Save(Router.Replay.Snapshot(part), part.Game);
+        else Save(Router.Replay.Snapshot(longer.Seconds));
+    }
+
+    /// `gameName`: the game it's from, when that isn't the one in front.
+    async void Save(ReplaySnapshot snap, string? gameName = null)
+    {
+        using var held = snap;
+        if (snap.IsEmpty)
         {
             Toast.Show("Nothing to save yet", "The replay buffer is still empty.", Sym.Hourglass, Theme.Orange);
             return;
         }
         if (MakeOutputPath(NamePrefix("Replay"), "mp4") is not { } path) return;
-        var game = CurrentGame();
-        var firstFrame = snap.Video.FirstOrDefault(f => f.IsKey) ?? snap.Video[0];
-        var inputs = settings.RecordInputs ? InputRecorder.Shared.Track(Clock.Seconds(firstFrame.Pts), Clock.Seconds(snap.Video[^1].Pts)) : null;
+        long bytes = snap.Older.Sum(c => c.Bytes);
+        if (bytes > 0 && LiveRecorder.FreeSpace(path) < bytes + LiveRecorder.Reserve)
+        {
+            Toast.Show("Not enough room to save that", $"It needs about {SizeText(bytes)}. Make some room, or save a shorter one.", Sym.Warning, Theme.Orange, duration: 8);
+            return;
+        }
+        if (bytes > 1_000_000_000)
+            Toast.Show($"Saving {Format.Duration(snap.Seconds)}", "This can take a minute. You can keep playing.", Sym.Hourglass, Theme.Accent);
+        (string Name, string Key)? game = gameName == null ? CurrentGame() : gameName.Length == 0 ? null : (gameName, "");
+        var inputs = settings.RecordInputs ? InputRecorder.Shared.Track(Clock.Seconds(snap.Start), Clock.Seconds(snap.End)) : null;
         SavesInFlight++;
         try
         {
             double length = await ClipWriter.WriteAsync(snap, path);
-            Tag(path, game, inputs);
+            Tag(path, game, inputs, (Clock.Seconds(snap.Start), Clock.Seconds(snap.End)));
             ClipLibrary.RefreshIfShown();
             Toast.Show("Replay saved", $"{Format.Duration(length)} · {Path.GetFileName(path)}", Sym.Check, Theme.Accent, duration: 5,
                 onClick: () => OverlayController.Show(path), button: ("Copy", () => ClipSharer.Copy(path)));
@@ -267,7 +359,7 @@ sealed class Controller
             try
             {
                 double length = await rec.FinishAsync();
-                Tag(rec.Path, game, rec.Span is { } span ? keys?.Part(span.Start, span.End) : null);
+                Tag(rec.Path, game, rec.Span is { } span ? keys?.Part(span.Start, span.End) : null, rec.Span);
                 ClipLibrary.RefreshIfShown();
                 var note = because != null ? because.TrimEnd('.') + ", so recording stopped · " : rec.Dropped > 0 ? "The drive couldn't keep up, so parts skip · " : "";
                 Toast.Show("Recording saved", $"{note}{Format.Duration(length)} · {Path.GetFileName(rec.Path)}",
@@ -324,20 +416,25 @@ sealed class Controller
         Router.Replay.Duration = settings.ReplaySeconds;
         var cleanupSig = settings.AutoCleanup ? $"{settings.CleanupDays}|{settings.OutputDirectory}" : "";
         if (cleanupSig != lastCleanupSig) { lastCleanupSig = cleanupSig; CleanUpOldClips(); }
+        var backupSig = settings.BackupFavorites ? settings.BackupFolder : "";
+        if (backupSig != lastBackupSig) { lastBackupSig = backupSig; Backup.Run(); }
         // Mixing the mic in (or not) changes how replay audio is encoded; the buffered audio starts over.
         if (ReplayActive) Router.Replay.SetAudioGroups(ReplayAudioGroups());
         UpdatePause();
         if (IsCapturing && runningSignature != settings.CaptureSignature) Reconcile();
         UpdateInputs();
+        UpdateLongReplay();
         PhoneServer.Update();
     }
 
-    string lastCleanupSig = "";
+    string lastCleanupSig = "", lastBackupSig = "";
     DispatcherTimer? cleanupTimer;
 
     /// Checks now, then every hour while Rewind runs.
     public void StartCleanupSchedule()
     {
+        lastBackupSig = settings.BackupFavorites ? settings.BackupFolder : "";
+        Backup.Run();
         lastCleanupSig = settings.AutoCleanup ? $"{settings.CleanupDays}|{settings.OutputDirectory}" : "";
         CleanUpOldClips();
         cleanupTimer ??= new DispatcherTimer(TimeSpan.FromHours(1), DispatcherPriority.Background, (_, _) => CleanUpOldClips(), ui);
@@ -409,6 +506,7 @@ sealed class Controller
         overlayVisible = visible;
         UpdatePause();
         UpdateInputs();
+        UpdateLongReplay();
     }
 
     void UpdatePause() =>
@@ -449,7 +547,7 @@ sealed class Controller
             var previous = runningSignature;
             await engine.StopAsync();
             MarkStopped();
-            Router.Replay.Clear();
+            Router.Replay.Interrupt();
             if (previous?.AppRunning == sig.AppRunning || sig.AppId.Length == 0)
                 Toast.Show("Capture settings updated", "The replay buffer was restarted.", Sym.Gear, Theme.Accent);
         }
@@ -474,7 +572,7 @@ sealed class Controller
             bool again = ReplayActive && !Recording && replayRetries > 0 && replayRetries < RetryDelays.Length;
             if (!again) Toast.Error("Couldn't start capture", e);
             FailAll();
-            if (again) RetryReplay();
+            if (again) RetryReplay(); else Router.Replay.Clear();
             return false;
         }
     }
@@ -528,7 +626,7 @@ sealed class Controller
         MarkStopped();
         Toast.Error("Capture stopped", error);
         FailAll();
-        if (!wasReplaying) return;
+        if (!wasReplaying) { Router.Replay.Clear(); return; }
         if (DateTime.UtcNow - captureStarted > TimeSpan.FromMinutes(1)) replayRetries = 0;
         RetryReplay();
     }
@@ -541,8 +639,8 @@ sealed class Controller
     /// Turns Instant Replay back on after capture stopped by itself (a display went away, the graphics driver restarted).
     void RetryReplay()
     {
-        if (replayRetries >= RetryDelays.Length) return;
         replayRetry?.Stop();
+        if (replayRetries >= RetryDelays.Length) { replayRetry = null; Router.Replay.Clear(); return; }
         var timer = replayRetry = new DispatcherTimer(DispatcherPriority.Normal, ui) { Interval = TimeSpan.FromSeconds(RetryDelays[replayRetries++]) };
         timer.Tick += (_, _) => { timer.Stop(); if (!ReplayActive) BeginReplay(); };
         timer.Start();
@@ -551,7 +649,7 @@ sealed class Controller
     void FailAll()
     {
         Router.BufferReplay = false;
-        Router.Replay.Clear();
+        Router.Replay.Interrupt();
         ReplayActive = false;
         Changed();
         if (Recording) StopRecording();

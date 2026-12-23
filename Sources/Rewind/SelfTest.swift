@@ -127,7 +127,10 @@ enum SelfTest {
         if !testCleanup(dir: dir) { failed = true }
         if !testLog(dir: dir) { failed = true }
         if !testSoundTiming(dir: dir) { failed = true }
+        for codec in [VideoCodec.h264, .hevc] where !testLongReplay(dir: dir, codec: codec) { failed = true }
         if !testGames(dir: dir) { failed = true }
+        if !testTwins(dir: dir) { failed = true }
+        if !testBackup(dir: dir) { failed = true }
         if !testRename(dir: dir) { failed = true }
         if !testMP3(recURL, dir: dir) { failed = true }
         if !testInputs(recURL) { failed = true }
@@ -445,61 +448,25 @@ enum SelfTest {
         return ok
     }
 
-    /// Only Rewind's own files older than the limit go; everything else stays.
-    /// Sound compressed as it arrives stays in time with the picture, in a clip that starts partway through and with
-    /// a microphone that changes format on the way. There's a click at half past every second.
-    private static func testSoundTiming(dir: URL) -> Bool {
-        let url = dir.appendingPathComponent("selftest-timing.mp4")
-        try? FileManager.default.removeItem(at: url)
-        let replay = ReplayBuffer()
-        replay.duration = 3
-        let base = CMTime(value: 1000, timescale: 1)
-        func feed(_ track: AudioTrack, rate: Int, channels: UInt32, from: Double, to: Double, _ compressor: SoundCompressor) {
-            let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: channels)!
-            for start in stride(from: Int(from * Double(rate)), to: Int(to * Double(rate)), by: 480) {
-                guard let sample = makeAudio(fmt: format.formatDescription, frames: 480, startFrame: 0,
-                                             pts: base + CMTime(value: Int64(start), timescale: Int32(rate)), hz: 0) else { print("FAIL sound timing: no sample"); return }
-                try? sample.withAudioBufferList { list, _ in
-                    for buffer in list {
-                        guard let p = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
-                        for i in 0..<480 {
-                            let t = (start + i) % rate - rate / 2
-                            p[i] = 0..<(rate / 100) ~= t ? 0.8 * sinf(Float(t) * 2 * .pi * 2000 / Float(rate)) : 0
-                        }
-                    }
+    /// 480 samples of sound from sample `start` on, with a click at half past every second.
+    private static func clicks(_ format: AVAudioFormat, start: Int, base: CMTime) -> CMSampleBuffer? {
+        let rate = Int(format.sampleRate)
+        let sample = makeAudio(fmt: format.formatDescription, frames: 480, startFrame: 0, pts: base + CMTime(value: Int64(start), timescale: Int32(rate)), hz: 0)
+        try? sample?.withAudioBufferList { list, _ in
+            for buffer in list {
+                guard let p = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                for i in 0..<480 {
+                    let t = (start + i) % rate - rate / 2
+                    p[i] = 0..<(rate / 100) ~= t ? 0.8 * sinf(Float(t) * 2 * .pi * 2000 / Float(rate)) : 0
                 }
-                for s in compressor.compress(sample) { replay.appendAudio(s, track: track) }
             }
         }
-        feed(.system, rate: 48_000, channels: 2, from: 0, to: 6, SoundCompressor())
-        let mic = SoundCompressor()
-        feed(.mic, rate: 48_000, channels: 1, from: 0, to: 4, mic)
-        feed(.mic, rate: 44_100, channels: 2, from: 4, to: 6, mic)
-        do {
-            let encoder = try VideoEncoder(width: 640, height: 360, fps: 60, codec: .h264, bitrate: 1_000_000) { replay.append(EncodedFrame($0)) }
-            for i in 0..<360 {
-                var pb: CVPixelBuffer?
-                CVPixelBufferPoolCreatePixelBuffer(nil, encoder.pixelBufferPool!, &pb)
-                guard let pb else { continue }
-                fill(pb, luma: 80)
-                encoder.encode(pb, pts: base + CMTime(value: Int64(i), timescale: 60))
-            }
-            encoder.flush()
-        } catch { print("FAIL sound timing: \(error)"); return false }
+        return sample
+    }
 
-        let snapshot = replay.snapshot()
-        let start = snapshot.video[0].pts.seconds - base.seconds
-        // Sound from before the clip goes, except for the half second kept on purpose and up to a second more.
-        let held = (snapshot.audio[.system]?.first).map { start - ($0.presentationTimeStamp.seconds - base.seconds) } ?? -1
-        let done = DispatchSemaphore(value: 0)
-        nonisolated(unsafe) var saved = false
-        ClipWriter.write(snapshot, to: url) { r in
-            if case .success = r { saved = true } else { print("FAIL sound timing: \(r)") }
-            done.signal()
-        }
-        done.wait()
-        guard saved else { return false }
-        let worst: [Double] = wait {
+    /// How far each sound track's clicks are from half past the second, at most (1 when there are too few).
+    private static func clicksOff(_ url: URL, from start: Double, atLeast: Int) -> [Double] {
+        wait {
             var worst: [Double] = []
             let asset = AVURLAsset(url: url)
             for track in (try? await asset.loadTracks(withMediaType: .audio)) ?? [] {
@@ -520,10 +487,193 @@ enum SelfTest {
                         }
                     }
                 }
-                worst.append(clicks >= 3 ? off : 1)
+                worst.append(clicks >= atLeast ? off : 1)
             }
             return worst
         }
+    }
+
+    /// Long replays: footage goes to the drive only while a game is in front, comes back complete and in time, and
+    /// the space limit, a drive that can't be written and clearing during a save all hold.
+    private static func testLongReplay(dir: URL, codec: VideoCodec) -> Bool {
+        let folder = dir.appendingPathComponent("selftest-long"), url = dir.appendingPathComponent("selftest-long.mp4")
+        let fm = FileManager.default
+        for u in [folder, url] { try? fm.removeItem(at: u) }
+        let base = CMTime(value: 1000, timescale: 1), t0 = 1000.0, fps = 30, seconds = 70
+        // Everything's encoded once and played into each buffer below.
+        nonisolated(unsafe) var frames: [EncodedFrame] = []
+        do {
+            let encoder = try VideoEncoder(width: 640, height: 360, fps: fps, codec: codec, bitrate: 2_000_000) { frames.append(EncodedFrame($0)) }
+            for i in 0..<(fps * seconds) {
+                var pb: CVPixelBuffer?
+                CVPixelBufferPoolCreatePixelBuffer(nil, encoder.pixelBufferPool!, &pb)
+                guard let pb else { continue }
+                fill(pb, luma: UInt8(40 + i % 150))
+                encoder.encode(pb, pts: base + CMTime(value: Int64(i), timescale: Int32(fps)))
+            }
+            encoder.flush()
+        } catch { print("FAIL long replay: \(error)"); return false }
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!, compressor = SoundCompressor()
+        let sound = stride(from: 0, to: seconds * 48_000, by: 480).flatMap { clicks(format, start: $0, base: base).map(compressor.compress) ?? [] }
+        func play(_ replay: ReplayBuffer, from: Double = 0, to: Double = 70) {
+            var i = sound.firstIndex { $0.presentationTimeStamp.seconds >= t0 + from } ?? sound.count
+            for f in frames where f.pts.seconds >= t0 + from && f.pts.seconds < t0 + to {
+                while i < sound.count, sound[i].presentationTimeStamp <= f.pts { replay.appendAudio(sound[i], track: .system); i += 1 }
+                replay.append(f)
+            }
+            replay.waitForDrive()
+        }
+        func buffer(limit: Int64 = .max, folder: URL = folder, game: Bool = true) -> ReplayBuffer {
+            let r = ReplayBuffer()
+            r.duration = 5
+            r.long = LongReplay(limit: limit, reserve: 0, folder: folder)
+            if game { r.setInGame("Roblox", at: t0) }
+            return r
+        }
+        func files() -> [URL] { (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] }
+        func save(_ snap: ReplaySnapshot) -> Bool {
+            try? fm.removeItem(at: url)
+            let done = DispatchSemaphore(value: 0)
+            nonisolated(unsafe) var saved = false
+            ClipWriter.write(snap, to: url) { r in
+                if case .success = r { saved = true } else { print("FAIL long replay: \(r)") }
+                done.signal()
+            }
+            done.wait()
+            return saved
+        }
+        /// The clip's frames as they were encoded, in order, each ending in 1 for a keyframe.
+        func pictures() -> [Data] {
+            wait {
+                let asset = AVURLAsset(url: url)
+                guard let track = try? await asset.loadTracks(withMediaType: .video).first, let reader = try? AVAssetReader(asset: asset) else { return [] }
+                let out = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+                reader.add(out)
+                reader.startReading()
+                var all: [Data] = []
+                while let b = out.copyNextSampleBuffer() { if let d = try? b.dataBuffer?.dataBytes() { all.append(d + [EncodedFrame(b).isKey ? 1 : 0]) } }
+                return all
+            }
+        }
+        var ok = true
+        func check(_ good: Bool, _ what: String) { if !good { print("FAIL long replay: " + what); ok = false } }
+
+        // All of it a game: 5 to 15 s in memory, the rest on the drive, and one clip across both.
+        let whole = buffer()
+        play(whole)
+        check(files().count == 6 && whole.bytes < frames.reduce(0) { $0 + $1.size } / 4, "\(files().count) files, \(whole.bytes) bytes in memory")
+        check(files().allSatisfy { ((try? fm.attributesOfItem(atPath: $0.path))?[.posixPermissions] as? Int) == 0o600 }, "others can read it")
+        check(abs(whole.bufferedSeconds - 5) < 0.1 && whole.stretches().count == 1, "buffered \(whole.bufferedSeconds) s")
+        check(save(whole.snapshot(seconds: .infinity)) && pictures() == frames.map { ((try? $0.sample.dataBuffer?.dataBytes()) ?? Data()) + [$0.isKey ? 1 : 0] }, "frames are missing or changed")
+        let off = clicksOff(url, from: 0, atLeast: 69)
+        check(off.count == 1 && off[0] < 0.005 && marksWarmUp(url, tracks: 1), "sound off by \(off)")
+        // Partway into a chunk, exactly where one starts, and in memory only.
+        for length in [42.5, 40, 5] {
+            let snap = whole.snapshot(seconds: length)
+            check(save(snap) && 0..<1.1 ~= snap.seconds - length && pictures().count == Int((snap.seconds * Double(fps)).rounded()) + 1, "\(length) s came out as \(snap.seconds) s")
+            let off = clicksOff(url, from: snap.start.seconds - t0, atLeast: Int(length) - 1)
+            check(off.count == 1 && off[0] < 0.005, "\(length) s: sound off by \(off)")
+        }
+        // Cleared (or over the limit) while a clip is being saved: the clip still has everything, then the files go.
+        do {
+            let snap = whole.snapshot(seconds: .infinity)
+            whole.clear()
+            whole.waitForDrive()
+            check(!files().isEmpty && save(snap) && pictures().count == frames.count, "clearing broke a save")
+        }
+        check(files().isEmpty, "\(files().count) files left after clearing")
+
+        // Another app in front from 20 to 45 s: that never reaches the drive, and no clip runs across it.
+        let split = buffer()
+        play(split, to: 20)
+        split.setInGame(nil, at: t0 + 20)
+        play(split, from: 20, to: 45)
+        split.setInGame("Minecraft", at: t0 + 45)
+        play(split, from: 45)
+        var parts = split.stretches()
+        check(parts.count == 2 && parts[1].start == t0 && parts[1].game == "Roblox" && 15...17 ~= parts[1].end - t0 && 45...46 ~= parts[0].start - t0, "parts \(parts)")
+        if parts.count == 2 {
+            let snap = split.snapshot(of: parts[1])
+            check(save(snap) && pictures().count == frames.filter { $0.pts.seconds < parts[1].end }.count, "the earlier part didn't save")
+            check(split.snapshot(seconds: .infinity).start.seconds == parts[0].start, "a clip ran across a gap")
+        }
+        // Capture restarts: what there is stays, as a part of its own.
+        split.interrupt()
+        split.waitForDrive()
+        parts = split.stretches()
+        check(parts.count == 2 && !parts[0].isCurrent && parts[0].end == t0 + Double(fps * seconds - 1) / Double(fps) && split.bufferedSeconds == 0, "after a restart \(parts)")
+        check(save(split.snapshot(of: parts[0])), "the part before a restart didn't save")
+        split.long = nil
+        split.waitForDrive()
+        check(files().isEmpty, "turning it off left \(files().count) files")
+
+        // No game at all: nothing on the drive, and the replay works as it always did.
+        let plain = buffer(game: false)
+        play(plain)
+        check(files().isEmpty && abs(plain.bufferedSeconds - 5) < 0.1 && plain.snapshot(seconds: .infinity).seconds < 6.1, "without a game")
+
+        let limited = buffer(limit: 6_000_000)
+        play(limited)
+        let size = files().reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        check(!files().isEmpty && size < 6_100_000 && save(limited.snapshot(seconds: .infinity)), "\(size) bytes with a 6 MB limit")
+        limited.clear()
+
+        // A folder that can't be made: one notice, and the replay goes on from memory.
+        let broken = buffer(folder: url.appendingPathComponent("no"))
+        nonisolated(unsafe) var notices = 0
+        broken.onDriveProblem = { _ in notices += 1 }
+        for t in stride(from: 0.0, to: 70, by: 10) { play(broken, from: t, to: t + 10) } // time for the drive to answer, as in real use
+        check(notices == 1 && abs(broken.bufferedSeconds - 5) < 0.1 && broken.snapshot(seconds: .infinity).seconds < 6.1 && save(broken.snapshot()), "\(notices) notices, \(broken.snapshot(seconds: .infinity).seconds) s with a broken drive")
+        limited.waitForDrive()
+        try? fm.removeItem(at: folder)
+        print("long replays, \(codec.short): " + (ok ? "ok" : "FAIL"))
+        return ok
+    }
+
+    /// Sound compressed as it arrives stays in time with the picture, in a clip that starts partway through and with
+    /// a microphone that changes format on the way. There's a click at half past every second.
+    private static func testSoundTiming(dir: URL) -> Bool {
+        let url = dir.appendingPathComponent("selftest-timing.mp4")
+        try? FileManager.default.removeItem(at: url)
+        let replay = ReplayBuffer()
+        replay.duration = 3
+        let base = CMTime(value: 1000, timescale: 1)
+        func feed(_ track: AudioTrack, rate: Int, channels: UInt32, from: Double, to: Double, _ compressor: SoundCompressor) {
+            let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: channels)!
+            for start in stride(from: Int(from * Double(rate)), to: Int(to * Double(rate)), by: 480) {
+                guard let sample = clicks(format, start: start, base: base) else { print("FAIL sound timing: no sample"); return }
+                for s in compressor.compress(sample) { replay.appendAudio(s, track: track) }
+            }
+        }
+        feed(.system, rate: 48_000, channels: 2, from: 0, to: 6, SoundCompressor())
+        let mic = SoundCompressor()
+        feed(.mic, rate: 48_000, channels: 1, from: 0, to: 4, mic)
+        feed(.mic, rate: 44_100, channels: 2, from: 4, to: 6, mic)
+        do {
+            let encoder = try VideoEncoder(width: 640, height: 360, fps: 60, codec: .h264, bitrate: 1_000_000) { replay.append(EncodedFrame($0)) }
+            for i in 0..<360 {
+                var pb: CVPixelBuffer?
+                CVPixelBufferPoolCreatePixelBuffer(nil, encoder.pixelBufferPool!, &pb)
+                guard let pb else { continue }
+                fill(pb, luma: 80)
+                encoder.encode(pb, pts: base + CMTime(value: Int64(i), timescale: 60))
+            }
+            encoder.flush()
+        } catch { print("FAIL sound timing: \(error)"); return false }
+
+        let snapshot = replay.snapshot()
+        let start = snapshot.start.seconds - base.seconds
+        // Sound from before the clip goes, except for the half second kept on purpose and up to a second more.
+        let held = (snapshot.audio[.system]?.first).map { start - ($0.presentationTimeStamp.seconds - base.seconds) } ?? -1
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var saved = false
+        ClipWriter.write(snapshot, to: url) { r in
+            if case .success = r { saved = true } else { print("FAIL sound timing: \(r)") }
+            done.signal()
+        }
+        done.wait()
+        guard saved else { return false }
+        let worst = clicksOff(url, from: start, atLeast: 3)
         print("sound timing: clicks off by at most " + worst.map { String(format: "%.1f ms", $0 * 1000) }.joined(separator: ", ") + String(format: "; %.2f s of sound before the clip", held))
         // After the microphone changes, it may be off by up to one packet (21 ms).
         let ok = worst.count == 2 && worst[0] < 0.005 && worst[1] < 0.022 && 0...1.6 ~= held && marksWarmUp(url, tracks: 2)
@@ -581,6 +731,76 @@ enum SelfTest {
         return ok
     }
 
+    /// Backing up a favourite: copied whole with its notes, once, never over another file, and never into a folder that isn't there.
+    private static func testBackup(dir: URL) -> Bool {
+        let fm = FileManager.default
+        let d = dir.appendingPathComponent("backup-test"), clips = d.appendingPathComponent("clips"), to = d.appendingPathComponent("backup")
+        try? fm.removeItem(at: d)
+        for f in [clips, to] { try? fm.createDirectory(at: f, withIntermediateDirectories: true) }
+        var ok = true
+        func check(_ good: Bool, _ what: String) { if !good { print("FAIL backup: " + what); ok = false } }
+        func files() -> [String] { ((try? fm.contentsOfDirectory(atPath: to.path)) ?? []).sorted() }
+        func read(_ name: String) -> String? { try? String(contentsOf: to.appendingPathComponent(name), encoding: .utf8) }
+        let clip = clips.appendingPathComponent("Replay a.mp4"), renamed = clips.appendingPathComponent("clutch.mp4")
+        try? Data("mine".utf8).write(to: clip)
+        ClipTags.set(clip, .game, "Minecraft")
+        try? Data("else".utf8).write(to: to.appendingPathComponent("Replay a.mp4")) // another file with its name, as long
+        do {
+            try Backup.copy(clip, to: to)
+            check(files() == ["Replay a 2.mp4", "Replay a.mp4"] && read("Replay a.mp4") == "else" && read("Replay a 2.mp4") == "mine", "name clash: \(files())")
+            check(ClipTags.get(to.appendingPathComponent("Replay a 2.mp4"), .game) == "Minecraft", "notes")
+            try fm.moveItem(at: clip, to: renamed)
+            try Backup.copy(renamed, to: to)
+            check(files().count == 2, "a renamed clip was copied again")
+            ClipTags.set(renamed, .backup, nil)
+            try fm.moveItem(at: renamed, to: clips.appendingPathComponent("Replay a 2.mp4"))
+            try Backup.copy(clips.appendingPathComponent("Replay a 2.mp4"), to: to)
+            check(files().count == 2, "the same clip was copied again")
+        } catch { check(false, "\(error)") }
+        try? Data("new".utf8).write(to: clip)
+        let gone = d.appendingPathComponent("unplugged")
+        check((try? Backup.copy(clip, to: gone)) == nil && !fm.fileExists(atPath: gone.path), "a missing folder was made")
+        check((try? Backup.copy(clip, to: clips)) == nil && ClipTags.get(clip, .backup) == nil, "backed up into the clips folder")
+        try? fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: to.path) // can't be written to
+        check((try? Backup.copy(clip, to: to)) == nil && files().count == 2 && ClipTags.get(clip, .backup) == nil, "a failed copy counted")
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: to.path)
+        try? fm.removeItem(at: d)
+        print("backup: " + (ok ? "ok" : "FAIL"))
+        return ok
+    }
+
+    /// Clips of the same footage are pointed out: saved twice, but not a short clip in a long one, touching or separate
+    /// ones, and a trim says what it was made from. (The Windows self-test has the same clips.)
+    private static func testTwins(dir: URL) -> Bool {
+        let fm = FileManager.default
+        let d = dir.appendingPathComponent("twins-test")
+        try? fm.removeItem(at: d)
+        try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+        let clips: [(String, String?)] = [ // name, times in ms
+            ("Replay 2026-01-01 at 10.02.00.mp4", "1000000-1120000"),
+            ("Replay 2026-01-01 at 10.02.30.mp4", "1030000-1150000"), // 90 of 120 s shared with the first
+            ("Replay 2026-01-01 at 10.05.00.mp4", "1150000-1270000"), // starts where the second ends
+            ("Recording 2026-01-01 at 09.00.00.mp4", "2000000-5600000"),
+            ("Replay 2026-01-01 at 09.10.00.mp4", "2100000-2220000"), // 2 minutes of an hour
+            ("Replay 2026-01-01 at 08.00.00.mp4", nil),
+            ("Replay 2026-01-01 at 07.00.00.mp4", "bad-note"),
+        ]
+        func url(_ i: Int) -> URL { d.appendingPathComponent(clips[i].0) }
+        for (i, c) in clips.enumerated() { fm.createFile(atPath: url(i).path, contents: Data([0])); ClipTags.set(url(i), .span, c.1) }
+        let trim = d.appendingPathComponent("Replay 2026-01-01 at 10.05.00 (trimmed).mp4")
+        fm.createFile(atPath: trim.path, contents: Data([0]))
+        ClipTags.copy(from: url(2), to: trim, range: 10...110)
+        let found = ClipLibrary.recent(in: d, excluding: nil).twins
+        let said = Dictionary(uniqueKeysWithValues: found.map { ($0.key.lastPathComponent, $0.value.label) })
+        let ok = ClipTags.get(trim, .span) == "1160000-1260000-copy" && said == [
+            clips[0].0: "Mostly the same as Replay 10.02.30", clips[1].0: "Mostly the same as Replay 10.02.00",
+            trim.lastPathComponent: "Made from Replay 10.05.00"]
+        print("same footage: \(said.count) pointed out")
+        if !ok { print("FAIL same footage: \(said)") }
+        try? fm.removeItem(at: d)
+        return ok
+    }
+
     /// A renamed clip is still listed as a Rewind replay of its game, shows its new name, and cleanup keeps it.
     private static func testRename(dir: URL) -> Bool {
         let fm = FileManager.default
@@ -605,6 +825,7 @@ enum SelfTest {
         return ok
     }
 
+    /// Only Rewind's own files older than the limit go; everything else stays.
     private static func testCleanup(dir: URL) -> Bool {
         let fm = FileManager.default
         let d = dir.appendingPathComponent("cleanup-test")

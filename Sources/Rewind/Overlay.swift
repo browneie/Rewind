@@ -249,6 +249,11 @@ struct OverlayView: View {
                     .padding(.horizontal, Theme.s(10)).padding(.vertical, Theme.s(5))
                     .classicPanel()
 
+                    if !c.longerSaves().isEmpty {
+                        SaveMoreMenu().font(Theme.font(10.5)).foregroundStyle(.white.opacity(0.85))
+                            .padding(.horizontal, Theme.s(10)).padding(.vertical, Theme.s(5)).classicPanel()
+                    }
+
                     if let page = state.settings {
                         ClassicSettings(page: page)
                             .environment(\.squareChrome, true)
@@ -301,6 +306,7 @@ struct OverlayView: View {
             .padding(.bottom, Theme.s(6))
 
             replayRow
+            SaveMoreMenu().font(Theme.font(11.5)).foregroundStyle(Theme.muted).padding(.horizontal, Theme.s(10))
             recordRow
             screenshotRow
 
@@ -644,6 +650,19 @@ struct CircleButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
+    }
+}
+
+/// "Save more": longer parts of a long replay. Nothing at all while there's no more than the usual replay to save.
+struct SaveMoreMenu: View {
+    @ObservedObject private var c = Controller.shared
+
+    var body: some View {
+        let longer = c.longerSaves()
+        if !longer.isEmpty {
+            Menu("Save more…") { ForEach(longer) { l in Button(l.title) { c.save(l) } } }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        }
     }
 }
 

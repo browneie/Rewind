@@ -131,6 +131,33 @@ final class InputRecorder: @unchecked Sendable {
     }
 }
 
+extension InputRecorder {
+    /// Stricter than `isGame`, as this decides what's written to the drive: an app that doesn't say it's a game has to be
+    /// the one picked in Settings, or fill the captured screen with "Treat fullscreen apps as games" on.
+    @MainActor static func isGameForLongReplay(_ app: NSRunningApplication?, fullscreen: Bool? = nil) -> Bool {
+        guard let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return false }
+        let s = Settings.shared
+        if AppTarget.key(for: app) == s.captureAppID { return true }
+        let category = app.bundleURL.flatMap { Bundle(url: $0) }?.infoDictionary?["LSApplicationCategoryType"] as? String
+        return category?.contains("games") == true || (fullscreen ?? s.fullscreenAppsAreGames) && fillsScreen(app.processIdentifier, display: Displays.resolve(s.displayID))
+    }
+
+    /// A window of `pid` covers the display, and the menu bar isn't showing there. Below a notch counts as covering it.
+    @MainActor static func fillsScreen(_ pid: pid_t, display: UInt32) -> Bool {
+        let screen = CGDisplayBounds(display)
+        let notch = NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == display }?.safeAreaInsets.top ?? 0
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[CFString: Any]] ?? []
+        var covered = false
+        for w in windows {
+            guard let bounds = (w[kCGWindowBounds] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }), screen.intersects(bounds),
+                  let layer = w[kCGWindowLayer] as? Int else { continue }
+            if layer == Int(CGWindowLevelForKey(.mainMenuWindow)), bounds.width >= screen.width, bounds.minY <= screen.minY { return false }
+            if w[kCGWindowOwnerPID] as? pid_t == pid, bounds.width >= screen.width, bounds.height >= screen.height - notch { covered = true }
+        }
+        return covered
+    }
+}
+
 /// Draws the keys onto video frames, bottom left.
 final class InputPainter {
     private let track: InputTrack

@@ -89,6 +89,7 @@ sealed class Tray : IDisposable
         s.Changed += () => { settingsDebounce.Stop(); settingsDebounce.Start(); };
 
         _ = CaptureEngine.RequestBorderlessAsync();
+        LongReplay.RemoveLeftovers();
         c.StartCleanupSchedule();
         c.RecoverRecordings();
         PhoneServer.Update();
@@ -150,6 +151,18 @@ sealed class Tray : IDisposable
         menu.Items.Add(new Forms.ToolStripMenuItem(status) { Enabled = false });
         menu.Items.Add(new Forms.ToolStripSeparator());
         Add("Save Replay", HotkeyAction.SaveReplay, c.SaveReplay).Enabled = c.ReplayActive;
+        var longer = c.LongerSaves();
+        if (longer.Count > 0)
+        {
+            var more = new Forms.ToolStripMenuItem("Save More");
+            foreach (var l in longer)
+            {
+                var i = new Forms.ToolStripMenuItem(l.Title.Replace("&", "&&"));
+                i.Click += (_, _) => System.Windows.Application.Current.Dispatcher.BeginInvoke(() => c.Save(l));
+                more.DropDownItems.Add(i);
+            }
+            menu.Items.Add(more);
+        }
         Add(c.ReplayActive ? "Turn Off Instant Replay" : "Turn On Instant Replay", HotkeyAction.ToggleReplay, c.ToggleReplay);
         Add(c.Recording ? "Stop Recording" : "Start Recording", HotkeyAction.ToggleRecording, c.ToggleRecording);
         Add("Take Screenshot", HotkeyAction.Screenshot, c.Screenshot);

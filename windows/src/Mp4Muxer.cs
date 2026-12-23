@@ -31,7 +31,7 @@ sealed class Mp4Muxer : IDisposable
     readonly string path;
     readonly bool fastStart;
     readonly FileStream? fs;
-    readonly List<Func<byte[]>> planned = new();
+    readonly List<(Func<int, byte[]> Load, int Index)> planned = new();
     readonly List<Track> tracks = new();
     readonly long mdatStart;
     readonly byte[] ftyp;
@@ -225,10 +225,13 @@ sealed class Mp4Muxer : IDisposable
     }
 
     /// Clips only: a sample whose bytes are read when the file is written (e.g. from the clip being trimmed).
-    public void Write(int track, int size, long dts, bool sync, Func<byte[]> load)
+    public void Write(int track, int size, long dts, bool sync, Func<byte[]> load) => Write(track, size, dts, sync, _ => load(), 0);
+
+    /// The same, with one function for many samples: an hour of footage has a million of them.
+    public void Write(int track, int size, long dts, bool sync, Func<int, byte[]> load, int index)
     {
         AddSample(track, size, dts, sync);
-        planned.Add(load);
+        planned.Add((load, index));
         position += size;
     }
 
@@ -282,7 +285,7 @@ sealed class Mp4Muxer : IDisposable
                 outFs.Write(ftyp);
                 outFs.Write(moov);
                 outFs.Write(MdatHeaderBytes(mdatSize));
-                foreach (var load in planned) outFs.Write(load());
+                foreach (var (load, index) in planned) outFs.Write(load(index));
             }
             File.Move(part, path, overwrite: true);
         }

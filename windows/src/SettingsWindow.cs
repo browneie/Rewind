@@ -141,7 +141,8 @@ sealed class SettingsContent : StackPanel
     bool building;
 
     ComboBox appPicker = new(), fallbackPicker = new();
-    TextBlock captureFooter = new(), audioFooter = new(), estimate = new(), capturingNow = new();
+    TextBlock captureFooter = new(), audioFooter = new(), estimate = new(), capturingNow = new(), longFooter = new();
+    FrameworkElement[] longRows = { };
     CheckBox mixMic = new();
     FrameworkElement capturingRow = new Border();
     HotkeyField? recordingField;
@@ -352,6 +353,15 @@ sealed class SettingsContent : StackPanel
             Row("Replay length", Combo(lengths, s.ReplaySeconds, v => s.ReplaySeconds = v)),
             Toggle("Turn on Instant Replay when Rewind starts", s.StartReplayOnLaunch, v => s.StartReplayOnLaunch = v),
         }, estimate);
+        var room = new[] { 25, 50, 100, 250 }.Append(s.LongReplayGB).Distinct().Order().Select(n => ($"{n} GB", n));
+        longRows = new[]
+        {
+            Row("Space for long replays", Combo(room, s.LongReplayGB, v => s.LongReplayGB = v)),
+            Row("Keep", Combo(new[] { ("Games only", false), ("Everything on screen", true) }, s.LongReplayEverything, v => s.LongReplayEverything = v)),
+            Toggle("Treat fullscreen apps as games", s.FullscreenAppsAreGames, v => s.FullscreenAppsAreGames = v),
+        };
+        longFooter = Footer("");
+        Section("Long replays", new[] { Toggle("Keep older footage on the drive", s.LongReplay, v => s.LongReplay = v) }.Concat(longRows).ToArray(), longFooter);
 
         current = SettingsPage.Saving;
         var folder = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 280, Margin = new Thickness(0, 0, 10, 0) };
@@ -363,10 +373,24 @@ sealed class SettingsContent : StackPanel
             folder.ToolTip = s.OutputDirectory;
         });
         var choose = new Button { Content = "Choose…" };
-        choose.Click += (_, _) => ChooseFolder();
+        choose.Click += (_, _) => { if (ChooseFolder("Choose where to save clips", s.OutputDirectory) is { } f) s.OutputDirectory = f; };
         var saveRow = new StackPanel { Orientation = Orientation.Horizontal };
         saveRow.Children.Add(folder);
         saveRow.Children.Add(choose);
+        var backupTo = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 280, Margin = new Thickness(0, 0, 10, 0) };
+        backupTo.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+        var chooseBackup = new Button { Content = "Choose…" };
+        chooseBackup.Click += (_, _) => ChooseBackup();
+        var backupBox = new StackPanel { Orientation = Orientation.Horizontal };
+        backupBox.Children.Add(backupTo);
+        backupBox.Children.Add(chooseBackup);
+        var backupRow = Row("Back up to", backupBox);
+        refreshers.Add(() =>
+        {
+            backupRow.Visibility = s.BackupFavorites ? Visibility.Visible : Visibility.Collapsed;
+            backupTo.Text = s.BackupFolder.Length > 0 ? s.BackupFolder : "Choose a folder to start";
+            backupTo.ToolTip = s.BackupFolder.Length > 0 ? s.BackupFolder : null;
+        });
         var keepFor = Combo(Cleanup.DayOptions.Select(n => (n == 1 ? "1 day" : $"{n} days", n)), s.CleanupDays, v => s.CleanupDays = v);
         var saveFooter = Footer("");
         refreshers.Add(() =>
@@ -379,6 +403,8 @@ sealed class SettingsContent : StackPanel
         Section("Saving", new[]
         {
             Row("Save to", saveRow),
+            Toggle("Back up favourites to another folder", s.BackupFavorites, v => { s.BackupFavorites = v; if (v && s.BackupFolder.Length == 0) ChooseBackup(); }),
+            backupRow,
             Toggle("When a game closes, offer its new clips to keep or delete", s.SessionRecap, v => s.SessionRecap = v),
             Toggle("Delete old clips automatically", s.AutoCleanup, v => s.AutoCleanup = v),
             Row("Keep clips for", keepFor),
@@ -664,8 +690,17 @@ sealed class SettingsContent : StackPanel
         if (s.Quality != Quality.Custom) bitrate = (int)(bitrate * EncoderTuning.For(s.Codec).BitrateFactor);
         int tracks = (s.SystemAudio ? 1 : 0) + (s.Microphone ? 1 : 0);
         if (tracks > 1 && s.MixMicrophone) tracks = 1;
-        double bytes = bitrate / 8.0 * s.ReplaySeconds + tracks * Audio.Bitrate / 8.0 * s.ReplaySeconds;
-        estimate.Text = $"{size.W}×{size.H} at ≈{bitrate / 1_000_000} Mbps. The replay buffer uses about {FormatBytes(bytes)} of RAM.";
+        double perSecond = (bitrate + tracks * Audio.Bitrate) / 8.0;
+        double bytes = perSecond * (s.LongReplay ? Math.Min(s.ReplaySeconds, ReplayBuffer.InMemory + ReplayBuffer.ChunkLength) : s.ReplaySeconds);
+        estimate.Text = $"{size.W}×{size.H} at ≈{bitrate / 1_000_000} Mbps. The replay buffer uses about {FormatBytes(bytes)} of RAM{(s.LongReplay ? " while a game is in front" : "")}.";
+        foreach (var r in longRows) r.Visibility = s.LongReplay ? Visibility.Visible : Visibility.Collapsed;
+        if (s.LongReplayEverything) longRows[^1].Visibility = Visibility.Collapsed;
+        double hours = s.LongReplayGB * 1e9 / perSecond / 3600;
+        longFooter.Text = !s.LongReplay ? "Lets you go back hours. Pick a length under Save more, in the overlay or the tray menu."
+            : (hours < 1 ? $"Room for about {(int)(hours * 60)} minutes. " : $"Room for about {hours:F1} hours. ")
+              + (s.LongReplayEverything ? "Everything on screen goes to your drive for a while, messages and passwords included."
+                 : $"Only what's on screen while a game is in front goes to your drive{(s.FullscreenAppsAreGames ? "; fullscreen videos, browsers and calls count too" : "")}. Switching to another app for longer than the replay length starts a new part.")
+              + " It's removed when Instant Replay is turned off and when Rewind quits. 10 GB of the drive is always left free.";
 
         capturingRow.Visibility = c.IsCapturing ? Visibility.Visible : Visibility.Collapsed;
         capturingNow.Text = c.CaptureInfo;
@@ -868,10 +903,17 @@ sealed class SettingsContent : StackPanel
         return row;
     }
 
-    void ChooseFolder()
+    string? ChooseFolder(string title, string start)
     {
-        var dlg = new OpenFolderDialog { Title = "Choose where to save clips", InitialDirectory = s.OutputDirectory };
-        if (dlg.ShowDialog(Window.GetWindow(this)) == true) s.OutputDirectory = dlg.FolderName;
+        var dlg = new OpenFolderDialog { Title = title, InitialDirectory = start };
+        return dlg.ShowDialog(Window.GetWindow(this)) == true ? dlg.FolderName : null;
+    }
+
+    void ChooseBackup()
+    {
+        if (ChooseFolder("Choose where to back up favourites", s.BackupFolder.Length > 0 ? s.BackupFolder : s.OutputDirectory) is not { } f) return;
+        if (Backup.IsSame(f, s.OutputDirectory)) Toast.Show("Pick another folder", "That's the folder your clips are in.", Sym.Warning, Theme.Orange);
+        else s.BackupFolder = f;
     }
 
 

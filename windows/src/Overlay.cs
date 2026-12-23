@@ -359,6 +359,25 @@ sealed class OverlayWindow : Window
         Focusable = false,
     };
 
+    TextLink? saveMore;
+
+    /// "Save more…": longer parts of a long replay. Shown only while there's more than the usual replay to save.
+    TextLink SaveMore(Brush brush, double size, Thickness margin)
+    {
+        saveMore = new TextLink("Save more…", brush, size, () =>
+        {
+            var menu = new ContextMenu { PlacementTarget = saveMore, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+            foreach (var l in c.LongerSaves())
+            {
+                var i = new MenuItem { Header = new TextBlock { Text = l.Title } };
+                i.Click += (_, _) => c.Save(l);
+                menu.Items.Add(i);
+            }
+            menu.IsOpen = menu.Items.Count > 0;
+        }) { Margin = margin, HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed };
+        return saveMore;
+    }
+
     // MARK: Split
 
     /// Actions in a narrow pane beside a player showing your newest clip.
@@ -401,6 +420,7 @@ sealed class OverlayWindow : Window
 
         var rows = new StackPanel();
         rows.Children.Add(replay);
+        rows.Children.Add(SaveMore(Theme.Muted, Theme.S(11.5), new Thickness(Theme.S(10), Theme.S(8), 0, 0)));
         record.Margin = shot.Margin = new Thickness(0, Theme.S(8), 0, 0);
         rows.Children.Add(record);
         rows.Children.Add(shot);
@@ -554,7 +574,7 @@ sealed class OverlayWindow : Window
             record.SetActions(c.ToggleRecording, c.ToggleRecording);
             shot.SetActions(c.Screenshot, c.Screenshot);
             var rows = new StackPanel();
-            rows.Children.Add(replay); rows.Children.Add(record); rows.Children.Add(shot);
+            rows.Children.Add(replay); rows.Children.Add(SaveMore(ConsoleSoft, 13, new Thickness(18, 10, 18, 10))); rows.Children.Add(record); rows.Children.Add(shot);
 
             var footer = new Grid { Height = 42 };
             footer.ColumnDefinitions.Add(new ColumnDefinition());
@@ -790,6 +810,7 @@ sealed class OverlayWindow : Window
             var status = ClipPane.Plain("", 13, p.MutedBrush);
             statusRow.Children.Add(dot);
             statusRow.Children.Add(status);
+            statusRow.Children.Add(SaveMore(p.TextBrush, 13, new Thickness(12, 0, 0, 0)));
             titles.Children.Add(statusRow);
             head.Children.Add(titles);
 
@@ -923,6 +944,7 @@ sealed class OverlayWindow : Window
         keyIcon.Margin = new Thickness(0, 0, Theme.S(6), 0);
         hintRow.Children.Add(keyIcon);
         hintRow.Children.Add(hintText);
+        hintRow.Children.Add(SaveMore(Theme.Brush(Theme.Wash, 0.85), Theme.S(10.5), new Thickness(Theme.S(14), 0, 0, 0)));
         var hintPanel = ClassicPanel(hintRow, 0);
         hintPanel.Padding = new Thickness(Theme.S(10), Theme.S(5), Theme.S(10), Theme.S(5));
         hintPanel.HorizontalAlignment = HorizontalAlignment.Center;
@@ -1171,8 +1193,12 @@ sealed class OverlayWindow : Window
     /// For --render-ui: Classic with its Gallery open.
     public void OpenGallery() { galleryOpen = true; setGallery?.Invoke(true); }
 
-    void Refresh() => refresh(demo ?? new OverlayState(c.ReplayActive, c.BufferedSeconds, c.Recording,
-        c.RecordingStart is { } start ? (DateTime.Now - start).TotalSeconds : 0, c.IsCapturing, c.CaptureInfo));
+    void Refresh()
+    {
+        refresh(demo ?? new OverlayState(c.ReplayActive, c.BufferedSeconds, c.Recording,
+            c.RecordingStart is { } start ? (DateTime.Now - start).TotalSeconds : 0, c.IsCapturing, c.CaptureInfo));
+        if (saveMore != null) saveMore.Visibility = c.LongerSaves().Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
 }
 
 /// A page in the list of Settings pages: its name and current value; selected with a bar (Console) or a fill.

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Vortice.Direct3D11;
 using Vortice.Mathematics;
 using Vortice.MediaFoundation;
@@ -11,14 +12,147 @@ static class SelfTest
     {
         Directory.CreateDirectory(dir);
         bool ok = TestRecovery(dir);
+        ok &= TestLongReplay(dir);
         ok &= TestCleanup(dir);
         ok &= TestGames(dir);
+        ok &= TestTwins(dir);
         ok &= TestRename(dir);
         ok &= TestInputs();
         ok &= TestPhone(dir);
         ok &= TestGif();
+        ok &= TestHdr();
+        ok &= TestBackup(dir);
         Console.WriteLine(ok ? "basic selftest passed" : "basic selftest FAILED");
         return ok ? 0 : 1;
+    }
+
+    /// Replays kept on the drive (ReplayBuffer.Long): every frame and sound packet comes back as it went in, only what was
+    /// on screen during a game is written, and nothing is left behind. Doesn't use the encoders.
+    static bool TestLongReplay(string dir)
+    {
+        bool ok = true;
+        void Check(bool good, string what) { if (!good) { Console.WriteLine("FAIL long replay: " + what); ok = false; } }
+        string folder = Path.Combine(dir, "selftest-long"), path = Path.Combine(dir, "selftest-long.mp4");
+        if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        File.Delete(path);
+        static CodecConfig Config() => new()
+        {
+            Codec = VideoCodec.H264, Width = 640, Height = 360, Fps = 30,
+            Sps = new byte[] { 0x67, 0x42, 0x00, 0x1E, 0x95 }, Pps = new byte[] { 0x68, 0xCE, 0x3C, 0x80 },
+        };
+        const int fps = 30, seconds = 70;
+        long t0 = 1000 * Clock.Second;
+        long At(double s) => t0 + (long)(s * Clock.Second);
+        var config = Config();
+        var frames = Enumerable.Range(0, fps * seconds).Select(i =>
+            new EncodedFrame(t0 + i * Clock.Second / fps, i % fps == 0, Enumerable.Repeat((byte)i, 1000).Concat(BitConverter.GetBytes(i)).ToArray(), config)).ToList();
+        void Play(ReplayBuffer r, double from = 0, double to = seconds)
+        {
+            foreach (var f in frames.Where(f => f.Pts >= At(from) && f.Pts < At(to))) r.Append(f);
+            ReplayBuffer.WaitForDrive();
+        }
+        ReplayBuffer Buffer(long limit = long.MaxValue, string? to = null, bool game = true)
+        {
+            var r = new ReplayBuffer { Duration = 5, Long = new LongReplay(limit, to ?? folder, Reserve: 0) };
+            if (game) r.SetInGame("Roblox", t0);
+            return r;
+        }
+        int Files() => Directory.Exists(folder) ? Directory.GetFiles(folder).Length : 0;
+        // The clip's frames are these ones, unchanged and in order, with the keyframes marked.
+        bool Saved(ReplaySnapshot snap, int first, int count)
+        {
+            ClipWriter.WriteAsync(snap, path).GetAwaiter().GetResult();
+            var v = Mp4Reader.Open(path).Video!;
+            var bytes = File.ReadAllBytes(path);
+            return v.Count == count && Enumerable.Range(0, count).All(i =>
+                v.IsSync(i) == frames[first + i].IsKey && bytes.AsSpan((int)v.Offsets[i], v.Sizes[i]).SequenceEqual(frames[first + i].Data));
+        }
+
+        // All of it a game: 5 to 15 s in memory, the rest on the drive, and one clip across both.
+        var whole = Buffer();
+        Play(whole);
+        Check(Files() == 6 && whole.Bytes < frames.Sum(f => (long)f.Size) / 4, $"{Files()} files, {whole.Bytes} bytes in memory");
+        Check(Math.Abs(whole.BufferedSeconds - 5) < 0.1 && whole.Stretches().Count == 1, $"buffered {whole.BufferedSeconds} s");
+        Check(Saved(whole.Snapshot(double.PositiveInfinity), 0, frames.Count), "frames are missing or changed");
+        // Partway into a chunk, exactly where one starts, and in memory only.
+        foreach (double length in new[] { 42.5, 40, 5 })
+        {
+            var snap = whole.Snapshot(length);
+            int first = (int)((snap.Start - t0) * fps / Clock.Second);
+            Check(snap.Seconds >= length && snap.Seconds < length + 1.1 && Saved(snap, first, frames.Count - first), $"{length} s came out as {snap.Seconds} s");
+        }
+        // Cleared while a clip is being saved: the clip still has everything, then the files go.
+        var saving = whole.Snapshot(double.PositiveInfinity);
+        whole.Clear();
+        ReplayBuffer.WaitForDrive();
+        Check(Files() > 0 && Saved(saving, 0, frames.Count), "clearing broke a save");
+        Check(Files() == 0, $"{Files()} files left after clearing");
+
+        // Another app in front from 20 to 45 s: that never reaches the drive, and no clip runs across it.
+        var split = Buffer();
+        Play(split, to: 20);
+        split.SetInGame(null, At(20));
+        Play(split, 20, 45);
+        split.SetInGame("Minecraft", At(45));
+        Play(split, 45);
+        var parts = split.Stretches();
+        Check(parts.Count == 2 && parts[1].Start == t0 && parts[1].Game == "Roblox" && parts[1].End >= At(15) && parts[1].End <= At(17)
+            && parts[0].Start >= At(45) && parts[0].Start <= At(46), "parts: " + string.Join(", ", parts));
+        if (parts.Count == 2)
+        {
+            Check(Saved(split.Snapshot(parts[1]), 0, frames.Count(f => f.Pts < parts[1].End)), "the earlier part didn't save");
+            using var now = split.Snapshot(double.PositiveInfinity);
+            Check(now.Start == parts[0].Start, "a clip ran across a gap");
+        }
+        // Capture restarts: what there is stays, as a part of its own, and new footage doesn't join it.
+        split.Interrupt();
+        ReplayBuffer.WaitForDrive();
+        parts = split.Stretches();
+        Check(parts.Count == 2 && !parts[0].IsCurrent && parts[0].End == frames[^1].Pts && split.BufferedSeconds == 0, "after a restart: " + string.Join(", ", parts));
+        var other = Config();
+        for (int i = 0; i < 60; i++) split.Append(new EncodedFrame(At(seconds) + i * Clock.Second / fps, i % fps == 0, new byte[] { 1 }, other));
+        Check(split.Stretches().Count == 3 && split.BufferedSeconds < 2, "footage from after a restart joined the old");
+        split.Long = null;
+        ReplayBuffer.WaitForDrive();
+        Check(Files() == 0, $"turning it off left {Files()} files");
+
+        // No game at all: nothing on the drive, and the replay works as it always did.
+        var plain = Buffer(game: false);
+        Play(plain);
+        using (var snap = plain.Snapshot(double.PositiveInfinity))
+            Check(Files() == 0 && Math.Abs(plain.BufferedSeconds - 5) < 0.1 && snap.Seconds < 6.1, "without a game");
+
+        var limited = Buffer(limit: 1_000_000);
+        Play(limited);
+        Check(Files() is > 0 and <= 3 && Math.Abs(limited.BufferedSeconds - 5) < 0.1, $"{Files()} files with a 1 MB limit");
+        limited.Clear();
+
+        // A folder that can't be made: one notice, and the replay goes on from memory.
+        int notices = 0;
+        var broken = Buffer(to: Path.Combine(path, "no"));
+        broken.OnDriveProblem = _ => Interlocked.Increment(ref notices);
+        for (int t = 0; t < seconds; t += 10) Play(broken, t, t + 10); // time for the drive to answer, as in real use
+        ReplayBuffer.WaitForDrive();
+        using (var snap = broken.Snapshot(double.PositiveInfinity))
+            Check(notices == 1 && Math.Abs(broken.BufferedSeconds - 5) < 0.1 && snap.Seconds < 6.1, $"{notices} notices, {snap.Seconds} s with a broken drive");
+
+        // Sound from a chunk on the drive runs on into memory without a packet lost or out of place.
+        var info = new SoundInfo(t0, "All sound", App: false, Copy: false, Heard: true);
+        List<(long, byte[])> Packets(int from, int to) => Enumerable.Range(from, to - from).Select(i => ((long)i, BitConverter.GetBytes(i))).ToList();
+        int cut = (int)Math.Ceiling(10.0 * Audio.Rate / Audio.AacFrame), last = (int)(21.0 * Audio.Rate / Audio.AacFrame);
+        var chunk = new ReplayChunk(frames.GetRange(0, 300), new[] { new AudioPackets(info, Packets(0, cut)) }, At(10), "Roblox");
+        chunk.WriteTo(folder);
+        Check(chunk.OnDrive && Files() == 1, "the chunk isn't on the drive");
+        Check(Saved(new ReplaySnapshot(new() { chunk }, frames.GetRange(300, 300), new() { new(info, Packets(cut, last)) }, At(2), frames[599].Pts), 60, 540), "frames around sound");
+        var sound = Mp4Reader.Open(path).AudioTracks.Single();
+        var file = File.ReadAllBytes(path);
+        int start = (int)Math.Round(2.0 * Audio.Rate / Audio.AacFrame);
+        Check(sound.Name == "All sound" && sound.Count > 840 && Enumerable.Range(0, sound.Count).All(i => BitConverter.ToInt32(file, (int)sound.Offsets[i]) == start + i), "sound packets");
+        Check(Files() == 0, "the chunk outlived its clip");
+
+        Directory.Delete(folder, recursive: true);
+        File.Delete(path);
+        return ok;
     }
 
     /// A recording that was cut off is finished from its index, up to the last sample that made it to the drive.
@@ -515,6 +649,139 @@ static class SelfTest
         bool ok = all.Games.SequenceEqual(new[] { "Minecraft", "Roblox" }) && all.HasOther && roblox.SequenceEqual(new[] { files[1].Name }) &&
                   other.SequenceEqual(new[] { files[2].Name });
         if (!ok) Console.WriteLine("FAIL games");
+        return ok;
+    }
+
+    /// HDR frames come out in normal colour (ObsGameCapture.Redraw), on Windows' software graphics so it needs no card:
+    /// black stays black, mid grey stays mid grey, white is nearly white, and highlights are brighter without losing their hue.
+    static unsafe bool TestHdr()
+    {
+        Vortice.Direct3D11.D3D11.D3D11CreateDevice(IntPtr.Zero, Vortice.Direct3D.DriverType.Warp, DeviceCreationFlags.BgraSupport,
+            new[] { Vortice.Direct3D.FeatureLevel.Level_11_0 }, out var device, out var context).CheckError();
+        using var d = device!;
+        using var c = context!;
+        const double white = ObsGameCapture.Redraw.White;
+        // In nits. Grey is what a normal picture shows as 128.
+        double grey = Math.Pow((128 / 255.0 + 0.055) / 1.055, 2.4) * white;
+        var colors = new (double R, double G, double B)[] { (0, 0, 0), (grey, grey, grey), (white, white, white), (1000, 1000, 1000), (800, 80, 80) };
+        static uint Pq(double nits)
+        {
+            double y = Math.Pow(nits / 10000, 0.1593017578125);
+            return (uint)Math.Round(Math.Pow((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y), 78.84375) * 1023);
+        }
+        bool ok = true;
+        foreach (var kind in new[] { ObsGameCapture.Colors.Linear, ObsGameCapture.Colors.Pq })
+        {
+            bool linear = kind == ObsGameCapture.Colors.Linear;
+            var pixels = new byte[colors.Length * 2 * (linear ? 8 : 4)]; // two rows: the colours, then black
+            using (var w = new BinaryWriter(new MemoryStream(pixels)))
+                foreach (var (r, g, b) in colors)
+                    if (linear) foreach (double v in new[] { r, g, b, 80 }) w.Write((Half)(v / 80));
+                    else
+                    {
+                        // Rec. 709 to 2020, as an HDR10 game does.
+                        w.Write(Pq(0.6274 * r + 0.3293 * g + 0.0433 * b) | Pq(0.0691 * r + 0.9195 * g + 0.0114 * b) << 10
+                            | Pq(0.0164 * r + 0.0880 * g + 0.8956 * b) << 20 | 3u << 30);
+                    }
+            var desc = new Texture2DDescription
+            {
+                Width = (uint)colors.Length, Height = 2, MipLevels = 1, ArraySize = 1,
+                Format = linear ? Vortice.DXGI.Format.R16G16B16A16_Float : Vortice.DXGI.Format.R10G10B10A2_UNorm,
+                SampleDescription = new Vortice.DXGI.SampleDescription(1, 0), Usage = ResourceUsage.Default, BindFlags = BindFlags.ShaderResource,
+            };
+            ID3D11Texture2D source;
+            fixed (byte* p = pixels) source = d.CreateTexture2D(desc, new SubresourceData(p, (uint)(pixels.Length / 2), 0));
+            desc.Format = Vortice.DXGI.Format.B8G8R8A8_UNorm;
+            desc.BindFlags = BindFlags.RenderTarget;
+            using var target = d.CreateTexture2D(desc);
+            desc.BindFlags = BindFlags.None;
+            desc.Usage = ResourceUsage.Staging;
+            desc.CPUAccessFlags = CpuAccessFlags.Read;
+            using var staging = d.CreateTexture2D(desc);
+            using (source)
+            using (var redraw = new ObsGameCapture.Redraw(d, c, kind, flip: false)) redraw.Draw(source, target);
+            c.CopyResource(staging, target);
+            var map = c.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
+            var row = new byte[colors.Length * 4];
+            Marshal.Copy(map.DataPointer, row, 0, row.Length);
+            c.Unmap(staging, 0);
+            (int B, int G, int R) At(int i) => (row[i * 4], row[i * 4 + 1], row[i * 4 + 2]);
+            bool Grey(int i, int lo, int hi) { var (b, g, r) = At(i); return Math.Min(b, Math.Min(g, r)) >= lo && Math.Max(b, Math.Max(g, r)) <= hi && Math.Abs(r - b) <= 2; }
+            var red = At(4);
+            bool good = Grey(0, 0, 0) && Grey(1, 126, 130) && Grey(2, 238, 246) && Grey(3, 247, 255) && red.R > 235 && red.G is > 60 and < 110 && Math.Abs(red.G - red.B) <= 3;
+            Console.WriteLine($"HDR {kind}: {string.Join(" ", Enumerable.Range(0, colors.Length).Select(At))}");
+            if (!good) { Console.WriteLine("FAIL HDR " + kind); ok = false; }
+        }
+        return ok;
+    }
+
+    /// Backing up a favourite: copied whole with its notes, once, never over another file, and never into a folder that isn't there.
+    static bool TestBackup(string dir)
+    {
+        string d = Path.Combine(dir, "backup-test"), clips = Path.Combine(d, "clips"), to = Path.Combine(d, "backup");
+        if (Directory.Exists(d)) Directory.Delete(d, true);
+        Directory.CreateDirectory(clips);
+        Directory.CreateDirectory(to);
+        bool ok = true;
+        void Check(bool good, string what) { if (!good) { Console.WriteLine("FAIL backup: " + what); ok = false; } }
+        int Files() => Directory.GetFiles(to).Length;
+        string Read(string name) => File.ReadAllText(Path.Combine(to, name));
+        bool Refused(string from, string folder) { try { Backup.Copy(from, folder); return false; } catch (RewindException) { return true; } }
+        string clip = Path.Combine(clips, "Replay a.mp4"), renamed = Path.Combine(clips, "clutch.mp4"), third = Path.Combine(clips, "Replay a 2.mp4");
+        File.WriteAllText(clip, "mine");
+        ClipTags.Set(clip, ClipTags.Game, "Minecraft");
+        File.WriteAllText(Path.Combine(to, "Replay a.mp4"), "else"); // another file with its name, as long
+        Backup.Copy(clip, to);
+        Check(Files() == 2 && Read("Replay a.mp4") == "else" && Read("Replay a 2.mp4") == "mine", "name clash");
+        Check(ClipTags.Get(Path.Combine(to, "Replay a 2.mp4"), ClipTags.Game) == "Minecraft", "notes");
+        File.Move(clip, renamed);
+        Backup.Copy(renamed, to);
+        Check(Files() == 2, "a renamed clip was copied again");
+        ClipTags.Set(renamed, ClipTags.Backup, null);
+        File.Move(renamed, third);
+        Backup.Copy(third, to);
+        Check(Files() == 2, "the same clip was copied again");
+        File.WriteAllText(clip, "new");
+        var gone = Path.Combine(d, "unplugged");
+        Check(Refused(clip, gone) && !Directory.Exists(gone), "a missing folder was made");
+        Check(Refused(clip, clips) && ClipTags.Get(clip, ClipTags.Backup) == null, "backed up into the clips folder");
+        Directory.Delete(d, true);
+        return ok;
+    }
+
+    /// Clips of the same footage are pointed out: saved twice, but not a short clip in a long one, touching or separate
+    /// ones, and a trim says what it was made from. (The Mac self-test has the same clips.)
+    static bool TestTwins(string dir)
+    {
+        var d = Path.Combine(dir, "twins-test");
+        if (Directory.Exists(d)) Directory.Delete(d, true);
+        Directory.CreateDirectory(d);
+        (string Name, string? Span)[] clips = // times in ms
+        {
+            ("Replay 2026-01-01 at 10.02.00.mp4", "1000000-1120000"),
+            ("Replay 2026-01-01 at 10.02.30.mp4", "1030000-1150000"), // 90 of 120 s shared with the first
+            ("Replay 2026-01-01 at 10.05.00.mp4", "1150000-1270000"), // starts where the second ends
+            ("Recording 2026-01-01 at 09.00.00.mp4", "2000000-5600000"),
+            ("Replay 2026-01-01 at 09.10.00.mp4", "2100000-2220000"), // 2 minutes of an hour
+            ("Replay 2026-01-01 at 08.00.00.mp4", null),
+            ("Replay 2026-01-01 at 07.00.00.mp4", "bad-note"),
+        };
+        string At(int i) => Path.Combine(d, clips[i].Name);
+        for (int i = 0; i < clips.Length; i++)
+        {
+            File.WriteAllBytes(At(i), new byte[] { 0 });
+            if (clips[i].Span is { } span) ClipTags.Set(At(i), ClipTags.Span, span);
+        }
+        var trim = Path.Combine(d, "Replay 2026-01-01 at 10.05.00 (trimmed).mp4");
+        File.WriteAllBytes(trim, new byte[] { 0 });
+        ClipTags.Copy(At(2), trim, (10, 110));
+        var twins = ClipLibrary.Scan(d, null, Array.Empty<string>(), null).Twins;
+        string? Said(string path) => twins.GetValueOrDefault(path)?.Label;
+        bool ok = ClipTags.Get(trim, ClipTags.Span) == "1160000-1260000-copy" && twins.Count == 3
+            && Said(At(0)) == "Mostly the same as Replay 10.02.30" && Said(At(1)) == "Mostly the same as Replay 10.02.00" && Said(trim) == "Made from Replay 10.05.00";
+        Console.WriteLine($"same footage: {twins.Count} pointed out");
+        if (!ok) Console.WriteLine("FAIL same footage: " + string.Join("; ", twins.Select(t => $"{Path.GetFileName(t.Key)}: {t.Value.Label}")));
+        Directory.Delete(d, true);
         return ok;
     }
 

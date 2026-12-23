@@ -111,6 +111,8 @@ final class ClipLibrary: ObservableObject {
     nonisolated static let favoritesOnly = "\u{0}favorites"
     /// The starred clips, for the gallery's badges and filter.
     @Published private(set) var favorites: Set<URL> = []
+    /// Clips here that share their footage with another one.
+    @Published private(set) var twins: [URL: ClipTwin] = [:]
     private var scan: Task<Void, Never>?
     private var loaded: [URL: Date] = [:] // file date the metadata was loaded for
 
@@ -133,6 +135,7 @@ final class ClipLibrary: ObservableObject {
             games = found.games
             hasOther = found.hasOther
             favorites = found.favorites
+            twins = found.twins
             let gone = switch filter {
             case nil, Self.other?: false
             case Self.favoritesOnly?: found.favorites.isEmpty
@@ -149,10 +152,10 @@ final class ClipLibrary: ObservableObject {
     /// The newest clips (of one game, with `game`), and every game the folder has clips of.
     nonisolated static func recent(in dir: URL, excluding busy: URL?, appPrefixes: [String] = [],
                                    game: String? = nil, limit: Int = ClipLibrary.limit)
-        -> (items: [ClipItem], games: [String], hasOther: Bool, total: Int, favorites: Set<URL>) {
+        -> (items: [ClipItem], games: [String], hasOther: Bool, total: Int, favorites: Set<URL>, twins: [URL: ClipTwin]) {
         let keys: [URLResourceKey] = [.creationDateKey, .contentModificationDateKey, .isRegularFileKey]
         guard let files = try? FileManager.default.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { return ([], [], false, 0, []) }
+            at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { return ([], [], false, 0, [], [:]) }
         let skip = busy?.standardizedFileURL
         let all = files.compactMap { url -> ClipItem? in
             guard Cleanup.isRewindFile(url.lastPathComponent, appPrefixes: appPrefixes) || ClipTags.get(url, .kind) != nil,
@@ -172,7 +175,12 @@ final class ClipLibrary: ObservableObject {
         } ?? all
         // View all puts favourites first; the short lists stay newest first, so a new clip is never pushed out.
         if limit == .max { shown = shown.filter { favorites.contains($0.url) } + shown.filter { !favorites.contains($0.url) } }
-        return (Array(shown.prefix(limit)), games, hasOther, shown.count, favorites)
+        let items = Array(shown.prefix(limit))
+        let spans = all.compactMap { c in ClipTags.get(c.url, .span).flatMap(ClipSpan.init).map { (c, $0) } }
+        let bySpan = Dictionary(spans.map { ($0.0.url, $0.1) }, uniquingKeysWith: { a, _ in a })
+        var twins: [URL: ClipTwin] = [:]
+        for c in items { if let s = bySpan[c.url] { twins[c.url] = ClipTwin.of(c, s, among: spans) } }
+        return (items, games, hasOther, shown.count, favorites, twins)
     }
 
     private func load(_ item: ClipItem) async {
@@ -274,7 +282,7 @@ final class ClipLibrary: ObservableObject {
 
     func toggleFavorite(_ item: ClipItem) {
         ClipTags.set(item.url, .favorite, item.isFavorite ? nil : "1")
-        if item.isFavorite { favorites.insert(item.url) } else { favorites.remove(item.url) }
+        if item.isFavorite { favorites.insert(item.url); Backup.run() } else { favorites.remove(item.url) }
         refresh()
     }
 
@@ -519,7 +527,7 @@ final class ClipPreview: ObservableObject {
                 } else {
                     try await ClipTrimmer.trim(source.url, range: range, to: dest)
                 }
-                ClipTags.copy(from: source.url, to: dest, inputs: range.start.seconds...range.end.seconds)
+                ClipTags.copy(from: source.url, to: dest, range: range.start.seconds...range.end.seconds)
                 isSavingTrim = false
                 ClipLibrary.shared.refresh()
                 if self.item == source { open(url: dest) }
@@ -582,7 +590,7 @@ extension ClipPreview {
                     }
                 }
                 if let sound { try await Self.withSound(sound, names: names, volumes: volumes, of: source.url, run) } else { try await run(source.url) }
-                ClipTags.copy(from: source.url, to: dest, inputs: inputs == nil ? range.start.seconds...range.end.seconds : nil)
+                ClipTags.copy(from: source.url, to: dest, range: range.start.seconds...range.end.seconds, inputs: inputs == nil)
                 isSavingTrim = false
                 convertProgress = nil
                 ClipLibrary.shared.refresh()
@@ -663,6 +671,7 @@ struct ClipPane: View {
                             StarButton(item: item, size: Theme.s(11))
                         }
                         Text(lib.details(item)).font(Theme.font(10.5)).foregroundStyle(Theme.muted).lineLimit(1)
+                        TwinLink(item: item).font(Theme.font(10.5)).foregroundStyle(Theme.muted)
                     }
                 } else {
                     Text("Recent clips").font(Theme.font(13, .semibold))
@@ -1106,6 +1115,22 @@ struct ClipTitle: View {
                 .help("Return to save, Esc to cancel")
         } else {
             Text(text ?? item.displayName).font(font).lineLimit(1)
+        }
+    }
+}
+
+/// "Mostly the same as Replay 22.19.19 · Compare": opens the other clip, so the one that isn't needed can be deleted.
+/// Nothing at all for clips with footage of their own.
+struct TwinLink: View {
+    let item: ClipItem
+    @ObservedObject private var lib = ClipLibrary.shared
+
+    var body: some View {
+        if let twin = lib.twins[item.url] {
+            Button { ClipPreview.shared.open(twin.other) } label: {
+                Text("\(twin.label) · ") + Text("Compare").underline()
+            }
+            .buttonStyle(.plain).lineLimit(1).help("Shows the other clip. Delete the one you don't need.")
         }
     }
 }

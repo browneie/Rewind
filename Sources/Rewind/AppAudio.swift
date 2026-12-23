@@ -383,13 +383,17 @@ final class AACTrackEncoder: @unchecked Sendable {
                                                                    formatDescription: formatDescription, sampleCount: count,
                                                                    presentationTimeStamp: pts, packetDescriptions: descriptions,
                                                                    sampleBufferOut: &sample) == noErr, let sample else { return nil }
-        // Says a decoder needs one packet to get going. AVAssetWriter only writes the warm-up down (markingWarmUp) with
-        // both of these, as Apple's own encoder sets them. The second isn't documented; the self-test checks the result.
+        Self.noteWarmUp(sample)
+        return sample
+    }
+
+    /// Says a decoder needs one packet to get going. AVAssetWriter only writes the warm-up down (markingWarmUp) with
+    /// both of these, as Apple's own encoder sets them. The second isn't documented; the self-test checks the result.
+    static func noteWarmUp(_ sample: CMSampleBuffer) {
         CMSetAttachment(sample, key: kCMSampleBufferAttachmentKey_GradualDecoderRefresh, value: 1 as CFNumber,
                         attachmentMode: kCMAttachmentMode_ShouldPropagate)
         CMSetAttachment(sample, key: "IsGradualDecoderRefreshAuthoritative" as CFString, value: kCFBooleanTrue,
                         attachmentMode: kCMAttachmentMode_ShouldPropagate)
-        return sample
     }
 }
 

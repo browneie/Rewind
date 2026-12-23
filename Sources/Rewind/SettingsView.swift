@@ -606,23 +606,51 @@ struct SettingsPageView: View {
                   selection: $s.replaySeconds)
         ToggleRow(title: "Turn on Instant Replay when Rewind starts", isOn: $s.startReplayOnLaunch)
         Note(text: estimate)
+        ToggleRow(title: "Long replays", hint: "Keeps older footage on your drive, so you can go back hours. Pick a length under Save more.", isOn: $s.longReplay)
+        if s.longReplay {
+            ChoiceRow(title: "Space for long replays", hint: longEstimate, options: [25, 50, 100, 250].map { ($0, "\($0) GB") }, selection: $s.longReplayGB)
+            ChoiceRow(title: "Keep", options: [(false, "Games only"), (true, "Everything on screen")], selection: $s.longReplayEverything)
+            if !s.longReplayEverything {
+                ToggleRow(title: "Treat fullscreen apps as games", hint: "For games Rewind doesn't recognise. Fullscreen videos, browsers and calls count too.", isOn: $s.fullscreenAppsAreGames)
+            }
+            Note(text: (s.longReplayEverything ? "Everything on screen goes to your drive for a while, messages and passwords included."
+                        : "Only what's on screen while a game is in front goes to your drive. Switching to another app for longer than the replay length starts a new part.")
+                 + " It's removed when Instant Replay is turned off and when Rewind quits.")
+        }
+    }
+
+    private var bytesPerSecond: Double {
+        let size = CaptureMath.outputSize(native: CaptureMath.nativePixelSize(displayID: s.displayID), resolution: s.resolution, codec: s.codec)
+        let bitrate = CaptureMath.bitrate(size: size, fps: s.fps, quality: s.quality, codec: s.codec, customMbps: s.customMbps)
+        return Double(bitrate) / 8 + Double((s.systemAudio ? 1 : 0) + (s.microphone ? 1 : 0)) * 24_000
+    }
+
+    private var longEstimate: String {
+        let hours = Double(s.longReplayGB) * 1e9 / bytesPerSecond / 3600
+        return hours < 1 ? "About \(Int(hours * 60)) minutes" : String(format: "About %.1f hours. 10 GB of the drive is always left free.", hours)
     }
 
     private var estimate: String {
         let size = CaptureMath.outputSize(native: CaptureMath.nativePixelSize(displayID: s.displayID),
                                           resolution: s.resolution, codec: s.codec)
         let bitrate = CaptureMath.bitrate(size: size, fps: s.fps, quality: s.quality, codec: s.codec, customMbps: s.customMbps)
-        let audioTracks = (s.systemAudio ? 1 : 0) + (s.microphone ? 1 : 0)
-        let bytes = Double(bitrate) / 8 * Double(s.replaySeconds) + Double(audioTracks * 24_000 * s.replaySeconds)
+        let bytes = bytesPerSecond * (s.longReplay ? min(Double(s.replaySeconds), ReplayBuffer.inMemory + ReplayBuffer.chunkLength) : Double(s.replaySeconds))
         let mem = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .memory)
-        return "\(Int(size.width))×\(Int(size.height)) at ≈\(bitrate / 1_000_000) Mbps. The replay buffer uses about \(mem) of RAM."
+        return "\(Int(size.width))×\(Int(size.height)) at ≈\(bitrate / 1_000_000) Mbps. The replay buffer uses about \(mem) of RAM\(s.longReplay ? " while a game is in front" : "")."
     }
 
     // MARK: Saving
 
     @ViewBuilder private var saving: some View {
         SRow(title: "Save to", hint: s.outputDirectory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) {
-            SButton(title: "Choose…", action: chooseFolder)
+            SButton(title: "Choose…") { chooseFolder(from: s.outputDirectory) { s.outputDirectory = $0 } }
+        }
+        ToggleRow(title: "Back up favourites", hint: "Copies starred clips to another folder too, like a second drive or a synced one", isOn: Binding(
+            get: { s.backupFavorites }, set: { on in s.backupFavorites = on; if on, s.backupFolder == nil { chooseBackup() } }))
+        if s.backupFavorites {
+            SRow(title: "Back up to", hint: s.backupFolder.map { $0.path.replacingOccurrences(of: NSHomeDirectory(), with: "~") } ?? "Choose a folder to start") {
+                SButton(title: "Choose…", action: chooseBackup)
+            }
         }
         ToggleRow(title: "Session recap", hint: "When a game closes, offers its new clips to keep or delete", isOn: $s.sessionRecap)
         ToggleRow(title: "Delete old clips automatically", hint: "Favourites and renamed clips are kept", isOn: $s.autoCleanup)
@@ -654,19 +682,28 @@ struct SettingsPageView: View {
     }
 
     /// The folder picker is a normal window, which would open behind the overlay, so the overlay steps aside for it.
-    private func chooseFolder() {
+    private func chooseFolder(from start: URL, then use: @escaping (URL) -> Void) {
         OverlayController.shared.hide()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            let s = Settings.shared
             let panel = NSOpenPanel()
             panel.canChooseDirectories = true
             panel.canChooseFiles = false
             panel.canCreateDirectories = true
-            panel.directoryURL = s.outputDirectory
+            panel.directoryURL = start
             panel.prompt = "Choose"
             NSApp.activate(ignoringOtherApps: true)
-            if panel.runModal() == .OK, let url = panel.url { s.outputDirectory = url }
+            if panel.runModal() == .OK, let url = panel.url { use(url) }
             OverlayController.shared.showSettings(.saving)
+        }
+    }
+
+    private func chooseBackup() {
+        chooseFolder(from: Settings.shared.backupFolder ?? Settings.shared.outputDirectory) { url in
+            guard !Backup.isSame(url, Settings.shared.outputDirectory) else {
+                Toast.show("Pick another folder", "That's the folder your clips are in.", icon: "exclamationmark.triangle.fill", tint: .orange)
+                return
+            }
+            Settings.shared.backupFolder = url
         }
     }
 

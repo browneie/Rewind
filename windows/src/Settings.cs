@@ -273,6 +273,12 @@ sealed class Settings : INotifyPropertyChanged
         public bool MixMicrophone { get; set; } = true;
         public int ReplaySeconds { get; set; } = 120;
         public bool StartReplayOnLaunch { get; set; } = true;
+        public bool BackupFavorites { get; set; }
+        public string BackupFolder { get; set; } = "";
+        public bool LongReplay { get; set; }
+        public int LongReplayGB { get; set; } = 50;
+        public bool LongReplayEverything { get; set; }
+        public bool FullscreenAppsAreGames { get; set; } = true;
 
         public bool AutoCleanup { get; set; }
         public int CleanupDays { get; set; } = 14;
@@ -326,6 +332,8 @@ sealed class Settings : INotifyPropertyChanged
     {
         x.Fps = x.Fps <= 0 ? 60 : Math.Clamp(x.Fps, MinFps, MaxFps);
         if (x.ReplaySeconds is < 5 or > 3600) x.ReplaySeconds = 120;
+        x.BackupFolder ??= "";
+        x.LongReplayGB = Math.Clamp(x.LongReplayGB, 1, 10_000);
         x.Hotkeys ??= new();
         x.AppPrefixes ??= new();
         x.PhoneKey ??= "";
@@ -383,6 +391,15 @@ sealed class Settings : INotifyPropertyChanged
     public bool MixMicrophone { get => d.MixMicrophone; set => Set(d.MixMicrophone, value, v => d.MixMicrophone = v); }
     public int ReplaySeconds { get => d.ReplaySeconds; set => Set(d.ReplaySeconds, value, v => d.ReplaySeconds = v); }
     public bool StartReplayOnLaunch { get => d.StartReplayOnLaunch; set => Set(d.StartReplayOnLaunch, value, v => d.StartReplayOnLaunch = v); }
+    /// Copy starred clips to BackupFolder too (Backup).
+    public bool BackupFavorites { get => d.BackupFavorites; set => Set(d.BackupFavorites, value, v => d.BackupFavorites = v); }
+    public string BackupFolder { get => d.BackupFolder; set => Set(d.BackupFolder, value ?? "", v => d.BackupFolder = v); }
+    /// Keep older footage on the drive, up to this many GB (ReplayBuffer.Long): of games, or of everything on screen.
+    public bool LongReplay { get => d.LongReplay; set => Set(d.LongReplay, value, v => d.LongReplay = v); }
+    public int LongReplayGB { get => d.LongReplayGB; set => Set(d.LongReplayGB, Math.Clamp(value, 1, 10_000), v => d.LongReplayGB = v); }
+    public bool LongReplayEverything { get => d.LongReplayEverything; set => Set(d.LongReplayEverything, value, v => d.LongReplayEverything = v); }
+    /// Windows doesn't say what's a game, so this is on, unlike on the Mac.
+    public bool FullscreenAppsAreGames { get => d.FullscreenAppsAreGames; set => Set(d.FullscreenAppsAreGames, value, v => d.FullscreenAppsAreGames = v); }
 
     public bool AutoCleanup { get => d.AutoCleanup; set => Set(d.AutoCleanup, value, v => d.AutoCleanup = v); }
     public int CleanupDays { get => d.CleanupDays; set => Set(d.CleanupDays, Math.Max(1, value), v => d.CleanupDays = v); }

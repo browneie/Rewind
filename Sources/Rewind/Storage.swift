@@ -113,7 +113,7 @@ final class ClipStorage: ObservableObject {
             return 0
         }
         let attrs = try fm.attributesOfItem(atPath: url.path)
-        ClipTags.copy(from: url, to: tmp, inputs: 0...duration.seconds)
+        ClipTags.copy(from: url, to: tmp, range: 0...duration.seconds, replaces: true)
         ClipTags.set(tmp, .shrunk, "hevc")
         try fm.setAttributes([.creationDate: attrs[.creationDate] as Any, .modificationDate: attrs[.modificationDate] as Any],
                              ofItemAtPath: tmp.path)

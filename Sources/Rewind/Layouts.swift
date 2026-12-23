@@ -122,6 +122,11 @@ struct ConsoleLayout: View {
                        key: (c.replayActive ? s.hotkey(.saveReplay) : s.hotkey(.toggleReplay)).shown,
                        on: c.replayActive, tint: Theme.accent,
                        action: { c.replayActive ? c.saveReplay() : c.startReplay() }, right: { c.toggleReplay() })
+            if !c.longerSaves().isEmpty {
+                SaveMoreMenu().font(.system(size: 13)).foregroundStyle(Self.soft)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 10)
+                    .overlay(alignment: .bottom) { Rectangle().fill(Self.faint).frame(height: 1) }
+            }
             ConsoleRow(title: c.recording ? "Stop recording" : Theme.recordTitle,
                        sub: c.recording ? "● \(formatDuration(Date().timeIntervalSince(c.recordingStart ?? Date())))" : "Not recording",
                        subColor: c.recording ? Theme.record : Self.dim,
@@ -188,6 +193,10 @@ struct ConsoleLayout: View {
             }
             .padding(.horizontal, 18).frame(height: 52)
             hr
+            if let item, lib.twins[item.url] != nil {
+                TwinLink(item: item).font(.system(size: 12)).foregroundStyle(Self.soft)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.top, 10).padding(.bottom, -8)
+            }
             Media(item: item, empty: Self.dim).padding([.horizontal, .top], 18)
             if item?.isVideo == true, preview.isTrimming || preview.convertProgress != nil {
                 SaveAsRow().padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 14)
@@ -418,6 +427,7 @@ struct SidebarLayout: View {
                     .padding(.top, 10)
                     Text(lib.details(item)).font(.system(size: 12, design: .monospaced)).foregroundStyle(p.muted)
                         .lineLimit(1).minimumScaleFactor(0.85).padding(.top, 3)
+                    TwinLink(item: item).font(.system(size: 12)).foregroundStyle(p.muted).padding(.top, 3)
                     FlowLayout(spacing: 6, across: 18) { // wraps when the Sidebar is narrow
                         if item.isVideo {
                             TextButton(title: preview.isSavingTrim ? "Saving…" : "Trim", color: p.muted, underline: true) { preview.beginTrim() }
@@ -510,6 +520,7 @@ struct SidebarLayout: View {
                 HStack(spacing: 6) {
                     Circle().fill(c.replayActive ? Theme.accent : p.muted.opacity(0.6)).frame(width: 9, height: 9)
                     Text(status).font(.system(size: 13)).foregroundStyle(p.muted).lineLimit(1)
+                    SaveMoreMenu().font(.system(size: 13)).foregroundStyle(p.text).padding(.leading, 6)
                 }
             }
             Spacer()

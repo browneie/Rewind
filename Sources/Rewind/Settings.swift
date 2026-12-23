@@ -245,6 +245,8 @@ final class Settings: ObservableObject {
         static let shareLimit = "shareLimitMB", shareCustom = "shareLimitCustom"
         static let autoUpdate = "checkForUpdates", customFps = "customFps"
         static let layout = "overlayLayout", appearance = "overlayAppearance", accent = "accentColor", dim = "overlayDim", showHotkeys = "showHotkeys"
+        static let backup = "backupFavorites", backupFolder = "backupFolder"
+        static let longReplay = "longReplay", longReplayGB = "longReplayGB", longReplayAll = "longReplayEverything", fullscreenGames = "fullscreenAppsAreGames"
         static let inputs = "recordInputs", recap = "sessionRecap", phone = "phoneAccess", phoneKey = "phoneKey", games = "gameSettings"
     }
 
@@ -264,6 +266,16 @@ final class Settings: ObservableObject {
     @Published var microphone: Bool { didSet { d.set(microphone, forKey: K.mic) } }
     @Published var mixMicrophone: Bool { didSet { d.set(mixMicrophone, forKey: K.mixMic) } }
     @Published var replaySeconds: Int { didSet { d.set(replaySeconds, forKey: K.replay) } }
+    /// Keep older footage on the drive, up to this many GB (see ReplayBuffer).
+    /// Copy starred clips to `backupFolder` too (see Backup).
+    @Published var backupFavorites: Bool { didSet { d.set(backupFavorites, forKey: K.backup) } }
+    @Published var backupFolder: URL? { didSet { d.set(backupFolder?.path, forKey: K.backupFolder) } }
+    @Published var longReplay: Bool { didSet { d.set(longReplay, forKey: K.longReplay) } }
+    @Published var longReplayGB: Int { didSet { d.set(longReplayGB, forKey: K.longReplayGB) } }
+    /// Whatever is on screen goes there, not only games.
+    @Published var longReplayEverything: Bool { didSet { d.set(longReplayEverything, forKey: K.longReplayAll) } }
+    /// For long replays only: noting keys never goes by this.
+    @Published var fullscreenAppsAreGames: Bool { didSet { d.set(fullscreenAppsAreGames, forKey: K.fullscreenGames) } }
     @Published var startReplayOnLaunch: Bool { didSet { d.set(startReplayOnLaunch, forKey: K.startReplay) } }
     @Published var outputDirectory: URL { didSet { d.set(outputDirectory.path, forKey: K.output) } }
     @Published var autoCleanup: Bool { didSet { d.set(autoCleanup, forKey: K.cleanup) } }
@@ -312,7 +324,7 @@ final class Settings: ObservableObject {
         d.register(defaults: [
             K.fps: 60, K.quality: Quality.high.rawValue, K.codec: VideoCodec.h264.rawValue,
             K.resolution: 0, K.cursor: true, K.sysAudio: true, K.mic: false, K.mixMic: true,
-            K.replay: 120, K.startReplay: true, K.cleanup: false, K.cleanupDays: 14,
+            K.replay: 120, K.longReplayGB: 50, K.startReplay: true, K.cleanup: false, K.cleanupDays: 14,
             K.layout: OverlayLayout.panes.rawValue, K.accent: Int(Theme.defaultAccent), K.dim: 0.6, K.showHotkeys: true, K.playerSize: Theme.defaultPlayerSize, K.customMbps: 20, K.autoUpdate: true, K.shareLimit: 10, K.recap: true,
         ])
         displayID = UInt32(clamping: d.integer(forKey: K.display))
@@ -328,6 +340,12 @@ final class Settings: ObservableObject {
         microphone = d.bool(forKey: K.mic)
         mixMicrophone = d.bool(forKey: K.mixMic)
         replaySeconds = d.integer(forKey: K.replay)
+        backupFavorites = d.bool(forKey: K.backup)
+        backupFolder = d.string(forKey: K.backupFolder).map { URL(fileURLWithPath: $0) }
+        longReplay = d.bool(forKey: K.longReplay)
+        longReplayGB = max(1, d.integer(forKey: K.longReplayGB))
+        longReplayEverything = d.bool(forKey: K.longReplayAll)
+        fullscreenAppsAreGames = d.bool(forKey: K.fullscreenGames)
         startReplayOnLaunch = d.bool(forKey: K.startReplay)
         autoCleanup = d.bool(forKey: K.cleanup)
         cleanupDays = max(1, d.integer(forKey: K.cleanupDays))

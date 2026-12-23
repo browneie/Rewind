@@ -10,7 +10,7 @@ A ShadowPlay-style screen recorder for macOS. Rewind keeps the last few minutes 
 
 ## Features
 
-- **Instant Replay**: keep the last 15 seconds to 20 minutes and save it with one key. Saving doesn't re-encode, so it's near-instant.
+- **Instant Replay**: keep the last 15 seconds to 20 minutes and save it with one key. Saving doesn't re-encode, so it's near-instant. Turn on **Long replays** to go back hours: older footage of your games is kept on the drive, up to a limit you set.
 - **Recording and screenshots**: these run alongside Instant Replay. Screenshots are full-resolution PNGs.
 - **Record a display or one app**: pick an app (a game, say) and only its windows and sound are recorded.
 - **Hardware encoding**: H.264 or HEVC on the Apple media engine, at up to 240 fps. Light on the CPU and GPU while you play.
@@ -19,7 +19,7 @@ A ShadowPlay-style screen recorder for macOS. Rewind keeps the last few minutes 
 - **Trim and convert**: cut a clip and save it as H.264 or HEVC, at any quality from "much smaller file" to "original", or as a short GIF. You hear the sounds you've picked at their volumes while you trim.
 - **Session recap**: when a game closes, Rewind offers the clips you saved in it to keep or delete.
 - **Keys and clicks** (Settings → Video): draw the keys you pressed on a clip when you trim it. Only a few game keys and the mouse buttons are looked at, only while a game is in front.
-- **Favourites**, **Undo** for deletes, **Save frame**, and dragging clips straight out of the overlay.
+- **Favourites**, with an optional copy in a second folder, **Undo** for deletes, **Save frame**, and dragging clips straight out of the overlay.
 - **Settings per game**: another resolution, frame rate or quality while a game is open.
 - **Phone access** (Settings → General): scan a QR code to watch and download your clips on a phone on the same Wi-Fi. Off by default; the page is read-only and its address holds a random key.
 - **Copy to share**: one click puts a clip on the clipboard, ready to paste into Discord. Clips over your upload limit (Settings → Saving) are shrunk to fit first.

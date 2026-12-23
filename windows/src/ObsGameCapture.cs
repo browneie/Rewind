@@ -31,8 +31,7 @@ sealed class ObsGameCapture : IDisposable
     readonly MemoryMappedViewAccessor info;
     readonly EventWaitHandle ready, exit, stop;
     ID3D11Texture2D? shared, staging;
-    Flipper? flipper;
-    bool flip;
+    Redraw? redraw;
 
     /// Rewind's own copy of the newest frame (on Rewind's device), for the encoder and screenshots.
     public ID3D11Texture2D? Own { get; private set; }
@@ -194,6 +193,13 @@ sealed class ObsGameCapture : IDisposable
         }
         var d = shared.Description;
         var format = Plain(d.Format);
+        var colors = Colors.Normal;
+        if (HdrOn && Wide(d.Format) is var wide && wide != DxgiFormat.Unknown)
+        {
+            // A 10-bit game is only HDR on a screen that is; a float one always is.
+            colors = wide == DxgiFormat.R16G16B16A16_Float ? Colors.Linear : ScreenIsHdr((IntPtr)window) ? Colors.Pq : Colors.Normal;
+            format = wide;
+        }
         if (format == DxgiFormat.Unknown)
         {
             why = $"The game draws in a format Rewind can't record yet (DXGI format {(int)d.Format}, probably HDR).";
@@ -202,20 +208,23 @@ sealed class ObsGameCapture : IDisposable
         Width = (int)d.Width;
         Height = (int)d.Height;
         // OpenGL frames come bottom row first.
-        flip = info.ReadByte(OffFlip) != 0;
+        bool flip = info.ReadByte(OffFlip) != 0;
         var desc = new Texture2DDescription
         {
             Width = d.Width, Height = d.Height, MipLevels = 1, ArraySize = 1, Format = format,
             SampleDescription = new SampleDescription(1, 0), Usage = ResourceUsage.Default,
             BindFlags = BindFlags.ShaderResource | BindFlags.RenderTarget,
         };
-        Own = gpu.Device.CreateTexture2D(desc);
-        if (flip)
+        redraw?.Dispose();
+        redraw = null;
+        if (flip || Wide(d.Format) != DxgiFormat.Unknown)
         {
             staging = gpu.Device.CreateTexture2D(desc);
-            flipper ??= new Flipper(gpu);
+            redraw = new Redraw(gpu.Device, gpu.Context, colors, flip);
+            if (Wide(d.Format) != DxgiFormat.Unknown) desc.Format = DxgiFormat.B8G8R8A8_UNorm;
         }
-        Log.Info($"game capture: OBS's hook shares {Width}×{Height} {d.Format}{(flip ? ", upside down" : "")}");
+        Own = gpu.Device.CreateTexture2D(desc);
+        Log.Info($"game capture: OBS's hook shares {Width}×{Height} {d.Format}{(colors == Colors.Normal ? "" : ", HDR")}{(flip ? ", upside down" : "")}");
         return true;
     }
 
@@ -229,10 +238,10 @@ sealed class ObsGameCapture : IDisposable
         // The hook starts over (and signals ready again) when the game's size or device changes.
         if (ready.WaitOne(0) && !OpenTexture(out var why)) throw new RewindException(why);
         if (shared == null || Own == null) return null;
-        if (flip)
+        if (redraw != null)
         {
             gpu.Context.CopyResource(staging!, shared);
-            flipper!.Draw(staging!, Own);
+            redraw.Draw(staging!, Own);
         }
         else gpu.Context.CopyResource(Own, shared);
         return Own;
@@ -247,6 +256,33 @@ sealed class ObsGameCapture : IDisposable
         _ => DxgiFormat.Unknown,
     };
 
+    // shortcut: nobody has seen this on an HDR screen yet, so it's off unless REWIND_HDR=1 is set, and HDR games fall back
+    // to capturing the screen as before. Remove the switch once a clip of an HDR game looks right.
+    static readonly bool HdrOn = Environment.GetEnvironmentVariable("REWIND_HDR") == "1";
+
+    /// What HDR games draw in: 10 bits, or floats.
+    static DxgiFormat Wide(DxgiFormat f) => f switch
+    {
+        DxgiFormat.R10G10B10A2_UNorm or DxgiFormat.R10G10B10A2_Typeless => DxgiFormat.R10G10B10A2_UNorm,
+        DxgiFormat.R16G16B16A16_Float or DxgiFormat.R16G16B16A16_Typeless => DxgiFormat.R16G16B16A16_Float,
+        _ => DxgiFormat.Unknown,
+    };
+
+    bool ScreenIsHdr(IntPtr window)
+    {
+        var monitor = Native.MonitorFromWindow(window, Native.MONITOR_DEFAULTTONEAREST);
+        using var dxgi = gpu.Device.QueryInterface<IDXGIDevice>();
+        using var adapter = dxgi.GetAdapter();
+        for (uint i = 0; adapter.EnumOutputs(i, out var o).Success; i++)
+            using (o)
+            {
+                if (o.Description.Monitor != monitor) continue;
+                using var o6 = o.QueryInterfaceOrNull<IDXGIOutput6>();
+                return o6 != null && o6.Description1.ColorSpace == ColorSpaceType.RgbFullG2084NoneP2020;
+            }
+        return true; // on another graphics card's screen: a 10-bit game is most likely HDR
+    }
+
     void ReleaseTextures()
     {
         shared?.Dispose(); shared = null;
@@ -259,7 +295,7 @@ sealed class ObsGameCapture : IDisposable
         // The hook stays in the game (like with OBS) but stops copying.
         try { stop.Set(); } catch { }
         ReleaseTextures();
-        flipper?.Dispose();
+        redraw?.Dispose();
         info.Dispose();
         infoMap.Dispose();
         ready.Dispose();
@@ -268,8 +304,11 @@ sealed class ObsGameCapture : IDisposable
         keepalive.Dispose();
     }
 
-    /// Draws a texture upside down into another of the same size.
-    sealed class Flipper : IDisposable
+    /// How a game's frames say their colours: as usual, or HDR as light (1 is 80 nits) or in HDR10's curve (PQ, Rec. 2020).
+    internal enum Colors { Normal, Linear, Pq }
+
+    /// Draws a texture into another of the same size, turned the right way up and with HDR brought down to normal colour.
+    internal sealed class Redraw : IDisposable
     {
         const string Shader = """
             Texture2D tex : register(t0);
@@ -280,36 +319,59 @@ sealed class ObsGameCapture : IDisposable
                 V o;
                 float2 corner = float2(id & 1, id >> 1);
                 o.pos = float4(corner.x * 2 - 1, 1 - corner.y * 2, 0, 1);
-                o.uv = float2(corner.x, 1 - corner.y);
+                o.uv = float2(corner.x, FLIP ? 1 - corner.y : corner.y);
                 return o;
             }
-            float4 ps(V i) : SV_Target { return tex.Sample(smp, i.uv); }
+            // Light, with 1 as white, to a normal picture. Up to 0.8 it's exact; brighter is squeezed into what's left, all
+            // three colours alike, so highlights keep their hue instead of turning white.
+            float4 shown(float3 c)
+            {
+                c = max(c, 0);
+                float m = max(c.r, max(c.g, c.b)), over = m - 0.8;
+                if (over > 0) c *= (0.8 + 0.2 * over / (over + 0.2)) / m;
+                c = c <= 0.0031308 ? c * 12.92 : 1.055 * pow(max(c, 0.0031308), 1 / 2.4) - 0.055;
+                return float4(c, 1);
+            }
+            float4 psNormal(V i) : SV_Target { return float4(tex.Sample(smp, i.uv).rgb, 1); }
+            float4 psLinear(V i) : SV_Target { return shown(tex.Sample(smp, i.uv).rgb * 80 / WHITE); }
+            float4 psPq(V i) : SV_Target
+            {
+                float3 p = pow(saturate(tex.Sample(smp, i.uv).rgb), 1 / 78.84375);
+                float3 light = pow(max(p - 0.8359375, 0) / (18.8515625 - 18.6875 * p), 1 / 0.1593017578125) * 10000 / WHITE;
+                return shown(float3(dot(light, float3(1.6605, -0.5876, -0.0728)), dot(light, float3(-0.1246, 1.1329, -0.0083)),
+                                    dot(light, float3(-0.0182, -0.1006, 1.1187))));
+            }
             """;
+        /// How bright white is in an HDR game, in nits.
+        // shortcut: the usual 203 (ITU-R BT.2408). Read Windows' "SDR content brightness" if clips come out dark or bright.
+        internal const int White = 203;
 
-        readonly Gpu gpu;
+        readonly ID3D11Device device;
+        readonly ID3D11DeviceContext context;
         readonly ID3D11Multithread lockDevice;
         readonly ID3D11VertexShader vs;
         readonly ID3D11PixelShader ps;
         readonly ID3D11SamplerState sampler;
         readonly ID3D11RasterizerState raster;
 
-        public Flipper(Gpu gpu)
+        public Redraw(ID3D11Device d, ID3D11DeviceContext c, Colors colors, bool flip)
         {
-            this.gpu = gpu;
-            var d = gpu.Device;
-            lockDevice = gpu.Context.QueryInterface<ID3D11Multithread>();
-            vs = d.CreateVertexShader(PointerPainter.Compile(Shader, "vs", "vs_4_0"));
-            ps = d.CreatePixelShader(PointerPainter.Compile(Shader, "ps", "ps_4_0"));
+            device = d;
+            context = c;
+            var shader = Shader.Replace("FLIP", flip ? "true" : "false").Replace("WHITE", White + ".0");
+            lockDevice = c.QueryInterface<ID3D11Multithread>();
+            vs = d.CreateVertexShader(PointerPainter.Compile(shader, "vs", "vs_4_0"));
+            ps = d.CreatePixelShader(PointerPainter.Compile(shader, "ps" + colors, "ps_4_0"));
             sampler = d.CreateSamplerState(new SamplerDescription(Filter.MinMagMipPoint, TextureAddressMode.Clamp, 0, 1, ComparisonFunction.Never, 0, float.MaxValue));
             raster = d.CreateRasterizerState(new RasterizerDescription(CullMode.None, FillMode.Solid));
         }
 
         public void Draw(ID3D11Texture2D source, ID3D11Texture2D target)
         {
-            var c = gpu.Context;
+            var c = context;
             var desc = target.Description;
-            using var view = gpu.Device.CreateShaderResourceView(source);
-            using var rtv = gpu.Device.CreateRenderTargetView(target);
+            using var view = device.CreateShaderResourceView(source);
+            using var rtv = device.CreateRenderTargetView(target);
             // The encoder shares this device; keep its calls from landing between these.
             lockDevice.Enter();
             try

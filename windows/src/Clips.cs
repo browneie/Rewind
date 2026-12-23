@@ -154,6 +154,8 @@ static class ClipLibrary
     /// "H.264", "HEVC", "AV1", "PNG"…
     public static readonly Dictionary<string, string> Codecs = new(StringComparer.OrdinalIgnoreCase);
     public static event Action? Changed;
+    /// Clips here that share their footage with another one.
+    public static Dictionary<string, ClipTwin> Twins { get; private set; } = new();
     static readonly Dictionary<string, DateTime> loaded = new(StringComparer.OrdinalIgnoreCase);
     static int generation;
 
@@ -174,13 +176,14 @@ static class ClipLibrary
         // Shell thumbnails want an STA thread.
         var t = new Thread(() =>
         {
-            var (found, games, other, total, favorites) = Scan(dir, busy, prefixes, filter, limit);
+            var (found, games, other, total, favorites, twins) = Scan(dir, busy, prefixes, filter, limit);
             ui.BeginInvoke(() =>
             {
                 if (gen != generation) return;
                 Items = found;
                 Total = total;
                 Favorites = favorites;
+                Twins = twins;
                 Games = games;
                 HasOther = other;
                 if (GameFilter is { } g && g != Other && (g == FavoritesOnly ? favorites.Count == 0 : !games.Contains(g))) { GameFilter = null; Refresh(); return; } // its last clip is gone
@@ -211,7 +214,7 @@ static class ClipLibrary
     public static void LoadNow(string dir)
     {
         int total;
-        (Items, Games, HasOther, total, Favorites) = Scan(dir, null, Settings.Shared.AppPrefixes, null, ShowAll ? int.MaxValue : Limit);
+        (Items, Games, HasOther, total, Favorites, Twins) = Scan(dir, null, Settings.Shared.AppPrefixes, null, ShowAll ? int.MaxValue : Limit);
         Total = total;
         foreach (var item in Items)
         {
@@ -256,10 +259,10 @@ static class ClipLibrary
     public static List<ClipItem> Recent(string dir, string? busy, IEnumerable<string> prefixes) => Scan(dir, busy, prefixes, null).Items;
 
     /// The newest clips (of one game, with `game`), and every game the folder has clips of.
-    public static (List<ClipItem> Items, List<string> Games, bool HasOther, int Total, HashSet<string> Favorites) Scan(string dir, string? busy, IEnumerable<string> prefixes,
+    public static (List<ClipItem> Items, List<string> Games, bool HasOther, int Total, HashSet<string> Favorites, Dictionary<string, ClipTwin> Twins) Scan(string dir, string? busy, IEnumerable<string> prefixes,
                                                                                           string? game, int limit = Limit)
     {
-        if (!Directory.Exists(dir)) return (new(), new(), false, 0, new());
+        if (!Directory.Exists(dir)) return (new(), new(), false, 0, new(), new());
         var list = prefixes.ToList();
         var all = Directory.EnumerateFiles(dir)
             .Select(p => new FileInfo(p))
@@ -283,7 +286,15 @@ static class ClipLibrary
             : game == FavoritesOnly ? favorites.Contains(c.FilePath) : gameOf[c] == game)).ToList();
         // View all puts favourites first; the short lists stay newest first, so a new clip is never pushed out.
         if (limit == int.MaxValue) shown = shown.OrderByDescending(c => favorites.Contains(c.FilePath)).ToList();
-        return (shown.Take(limit).ToList(), games, other, shown.Count, favorites);
+        var items = shown.Take(limit).ToList();
+        var spans = new List<(ClipItem Item, ClipSpan Span)>();
+        foreach (var c in all)
+            if (ClipSpan.Parse(ClipTags.Get(c.FilePath, ClipTags.Span)) is { } span) spans.Add((c, span));
+        var here = items.ToHashSet();
+        var twins = new Dictionary<string, ClipTwin>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (c, span) in spans)
+            if (here.Contains(c) && ClipTwin.Of(c, span, spans) is { } twin) twins[c.FilePath] = twin;
+        return (items, games, other, shown.Count, favorites, twins);
     }
 
     static (BitmapSource? thumb, double? duration, (int, int)? size) Load(ClipItem item)
@@ -339,7 +350,7 @@ static class ClipLibrary
     {
         bool on = !item.IsFavorite;
         ClipTags.Set(item.FilePath, ClipTags.Favorite, on ? "1" : null);
-        if (on) Favorites.Add(item.FilePath); else Favorites.Remove(item.FilePath);
+        if (on) { Favorites.Add(item.FilePath); Backup.Run(); } else Favorites.Remove(item.FilePath);
         Changed?.Invoke();
         Refresh();
     }
@@ -551,6 +562,8 @@ sealed class ClipPane : StackPanel
     readonly Grid stageHost = new();
     readonly TextBlock hint;
     readonly StackPanel info = new();
+    /// Console and Classic: "Mostly the same as…", under the player.
+    readonly Border twinHost = new();
     readonly Panel thumbs;
     /// The game filter's place, just above the thumbnails (see GameFilterRow).
     readonly Border filterHost = new();
@@ -607,6 +620,7 @@ sealed class ClipPane : StackPanel
             case PaneStyle.Console:
                 thumbs.Margin = new Thickness(0, 18, 0, 0);
                 Children.Add(stageHost);
+                Children.Add(twinHost);
                 Children.Add(filterHost);
                 Children.Add(thumbs);
                 break;
@@ -615,6 +629,7 @@ sealed class ClipPane : StackPanel
                 thumbs.Margin = new Thickness(0, Theme.S(12), 0, 0);
                 Children.Add(header);
                 Children.Add(stageHost);
+                Children.Add(twinHost);
                 Children.Add(filterHost);
                 Children.Add(thumbs);
                 break;
@@ -714,7 +729,7 @@ sealed class ClipPane : StackPanel
     /// Height for the pane's width, following the clip's shape within a sane range.
     double MediaHeight(ClipItem? item)
     {
-        if (fixedMediaHeight is { } fixedH) return fixedH;
+        if (fixedMediaHeight is { } fixedH) return fixedH - (item != null && ClipLibrary.Twins.ContainsKey(item.FilePath) ? 26 : 0); // room for twinHost
         var natural = item != null && ClipLibrary.Sizes.TryGetValue(item.FilePath, out var s) ? s : (W: 16, H: 10);
         double aspect = natural.W > 0 && natural.H > 0 ? natural.W / (double)natural.H : 1.6;
         if (style == PaneStyle.Sidebar) return Math.Min(Math.Max(width / aspect, width * 9 / 21), width * 3 / 4);
@@ -732,6 +747,7 @@ sealed class ClipPane : StackPanel
             case PaneStyle.Classic: ClassicHeader(); break;
             default: StandardHeader(); break;
         }
+        twinHost.Child = style is PaneStyle.Console or PaneStyle.Classic && !IsBusy ? TwinLink(8) : null;
         hint.Text = Item?.IsVideo == true && !IsBusy ? PlayHint : " ";
         if (style == PaneStyle.Classic && view != null) view.ToolTip = Item?.IsVideo == true ? PlayHint : null;
         hint.Visibility = IsBusy ? Visibility.Collapsed : Visibility.Visible;
@@ -745,6 +761,12 @@ sealed class ClipPane : StackPanel
         Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         Focusable = false, PanningMode = PanningMode.VerticalOnly,
     };
+
+    /// "Mostly the same as Replay 22.19.19 · Compare": opens the other clip, so the one that isn't needed can be deleted.
+    TextLink? TwinLink(double top) => Item is { } item && ClipLibrary.Twins.TryGetValue(item.FilePath, out var twin)
+        ? new TextLink(twin.Label + " · Compare", p.MutedBrush, 12, () => Select(twin.Other, play: true), tip: "Shows the other clip. Delete the one you don't need.")
+            { Margin = new Thickness(0, top, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, TextTrimming = TextTrimming.CharacterEllipsis }
+        : null;
 
     void StandardHeader()
     {
@@ -789,6 +811,7 @@ sealed class ClipPane : StackPanel
             var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, Theme.S(8), 0) };
             titles.Children.Add(NameOf(item, Theme.Text(item.Title, 13, FontWeights.SemiBold)));
             titles.Children.Add(Theme.Text(ClipLibrary.Details(item), 10.5, brush: Theme.Muted));
+            if (TwinLink(0) is { } twin) titles.Children.Add(twin);
             header.Children.Add(titles);
         }
         else
@@ -985,6 +1008,7 @@ sealed class ClipPane : StackPanel
         var details = Plain(ClipLibrary.Details(item), 12, p.MutedBrush, Theme.Mono);
         details.Margin = new Thickness(0, 3, 0, 0);
         info.Children.Add(details);
+        if (TwinLink(3) is { } twin) info.Children.Add(twin);
         var links = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) }; // wraps when the Sidebar is narrow
         foreach (var l in Links(item, p.MutedBrush, underline: true))
         {
@@ -1593,7 +1617,7 @@ sealed class ClipView : StackPanel
                 var ui = Dispatcher;
                 await ClipConverter.ConvertAsync(source, start, end, format, quality, dest,
                     pr => ui.BeginInvoke(() => saveAs?.ShowProgress(doing, pr)), audio, volumes, keys);
-                ClipTags.Copy(source, dest, keys == null ? (start, end) : null);
+                ClipTags.Copy(source, dest, (start, end), inputs: keys == null);
                 ClipLibrary.Refresh();
                 long after = 0;
                 try { after = new FileInfo(dest).Length; } catch { }

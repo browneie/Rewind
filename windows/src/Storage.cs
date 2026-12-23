@@ -109,7 +109,7 @@ static class ClipStorage
                 return 0;
             }
             DateTime created = File.GetCreationTime(path), written = File.GetLastWriteTime(path);
-            ClipTags.Copy(path, tmp, (0, double.MaxValue));
+            ClipTags.Copy(path, tmp, (0, double.MaxValue), replaces: true);
             ClipTags.Set(tmp, ClipTags.Shrunk, "hevc");
             if (!recycle(path)) throw new RewindException("Couldn't move the original to the Recycle Bin, so it was left as it was.");
             try { File.Move(tmp, path); }

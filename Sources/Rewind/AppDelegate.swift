@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .sink { [weak self] in self?.controller.settingsChanged() }
             .store(in: &cancellables)
 
+        LongReplay.removeLeftovers()
         controller.startCleanupSchedule()
         PhoneServer.shared.update()
         if settings.checkForUpdates {
@@ -71,6 +72,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task { await controller.finishSaves(); sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }
+
+    func applicationWillTerminate(_ notification: Notification) { LongReplay.removeLeftovers() }
 
     private func registerHotkeys(reportConflicts: Bool) {
         let bindings: [(Hotkey, () -> Void)] = HotkeyAction.allCases.map { action in
@@ -118,6 +121,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
 
         add(menu, "Save Replay", .saveReplay, #selector(saveReplay)).isEnabled = controller.replayActive
+        let longer = controller.longerSaves()
+        if !longer.isEmpty {
+            let more = NSMenuItem(title: "Save More", action: nil, keyEquivalent: "")
+            more.submenu = NSMenu()
+            for l in longer {
+                let i = item(l.title, #selector(saveLonger))
+                i.representedObject = l
+                more.submenu?.addItem(i)
+            }
+            menu.addItem(more)
+        }
         add(menu, controller.replayActive ? "Turn Off Instant Replay" : "Turn On Instant Replay", .toggleReplay, #selector(toggleReplay))
         add(menu, controller.recording ? "Stop Recording" : "Start Recording", .toggleRecording, #selector(toggleRecording))
         add(menu, "Take Screenshot", .screenshot, #selector(screenshot))
@@ -145,6 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func saveReplay() { controller.saveReplay() }
+    @objc private func saveLonger(_ sender: NSMenuItem) { (sender.representedObject as? Controller.LongerSave).map(controller.save) }
     @objc private func toggleReplay() { controller.toggleReplay() }
     @objc private func toggleRecording() { controller.toggleRecording() }
     @objc private func screenshot() { controller.screenshot() }
