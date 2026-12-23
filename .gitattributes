@@ -1,0 +1,2 @@
+# Windows checkouts too: bash can't run a script with Windows line endings.
+*.sh text eol=lf

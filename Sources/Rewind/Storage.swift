@@ -72,7 +72,7 @@ final class ClipStorage: ObservableObject {
                 if stopRequested { break }
                 do { freed += try await Self.shrinkOne(url) } catch {
                     failures += 1
-                    NSLog("Rewind: couldn't shrink \(url.lastPathComponent): \(error.localizedDescription)")
+                    Log.error("couldn't shrink \(url.lastPathComponent)", error)
                 }
                 progress = (i + 1, list.count)
             }

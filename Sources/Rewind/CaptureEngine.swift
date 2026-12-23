@@ -5,7 +5,7 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Wraps an SCStream: raw frames go into the hardware encoder, audio is copied out.
+/// Wraps an SCStream: raw frames go into the hardware encoder, sound is compressed to AAC.
 final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     var onVideo: ((CMSampleBuffer) -> Void)?
     var onAudio: ((CMSampleBuffer, AudioTrack) -> Void)?
@@ -16,6 +16,7 @@ final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
     private var encoder: VideoEncoder?
     private let videoQueue = DispatchQueue(label: "rewind.capture.video", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "rewind.capture.audio", qos: .userInteractive)
+    private var systemSound = SoundCompressor(), micSound = SoundCompressor() // audioQueue only
 
     struct Target {
         let filter: SCContentFilter
@@ -59,7 +60,7 @@ final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         }
         let pid = ProcessInfo.processInfo.processIdentifier
         let mine = content.applications.filter { $0.processID == pid }
-        if mine.isEmpty { NSLog("Rewind: couldn't find itself to exclude from capture") }
+        if mine.isEmpty { Log.info("couldn't find itself to exclude from capture") }
         // A display: every app's sound except Rewind's own (system audio), not just apps with windows on that display.
         return Target(filter: SCContentFilter(display: chosenDisplay, excludingApplications: mine, exceptingWindows: []),
                       appName: nil, displayID: chosenDisplay.displayID)
@@ -107,6 +108,7 @@ final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         if sig.systemAudio { try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue) }
         if sig.microphone { try s.addStreamOutput(self, type: .microphone, sampleHandlerQueue: audioQueue) }
 
+        audioQueue.sync { systemSound = SoundCompressor(); micSound = SoundCompressor() }
         encoder = enc
         stream = s
         do {
@@ -117,11 +119,13 @@ final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
             enc.invalidate()
             throw error
         }
+        guard stream === s else { throw RewindError("Capture stopped as it started.") }
         capturedApp = target.appName
         if sig.systemAudio {
             appAudio = AppAudioWatcher(skipping: target.pids, onSample: { [weak self] sample, track in
                 self?.onAudio?(sample, track)
             }, onProblem: { message in
+                Log.info("app sound: " + message)
                 Task { @MainActor in
                     Toast.show("Apps aren't on tracks of their own", message, icon: "speaker.slash.fill", tint: .orange, duration: 6)
                 }
@@ -164,9 +168,9 @@ final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
                   let pixelBuffer = sample.imageBuffer else { return }
             encoder?.encode(pixelBuffer, pts: sample.presentationTimeStamp)
         case .audio:
-            if let copy = sample.deepCopyAudio() { onAudio?(copy, .system) }
+            for s in systemSound.compress(sample) { onAudio?(s, .system) }
         case .microphone:
-            if let copy = sample.deepCopyAudio() { onAudio?(copy, .mic) }
+            for s in micSound.compress(sample) { onAudio?(s, .mic) }
         @unknown default:
             break
         }
@@ -177,6 +181,9 @@ final class CaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         self.stream = nil
         encoder?.invalidate()
         encoder = nil
+        appAudio?.stop() // the apps' sound comes through Core Audio, which doesn't stop with the stream
+        appAudio = nil
+        capturedApp = nil
         onStop?(error)
     }
 

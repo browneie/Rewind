@@ -1,0 +1,62 @@
+# Decisions
+
+Choices that aren't obvious from the code, and why they were made. Add new ones at the top. When one changes, say what replaced it rather than deleting it.
+
+Entries marked (inferred) give the likeliest reason from the code and history. Nobody wrote the reason down at the time, so check with the owner before relying on it.
+
+## 2026-12: The Mac compresses system sound and mic as they arrive
+It costs about 0.7% of a core per track, measured, and cuts the memory for sound by about 94%. Recording already compressed them, and saving a replay no longer has to. Apple's file writer only notes AAC's warm-up when each packet carries two markers, one of which isn't documented; the self-test fails if that ever stops working.
+
+## 2026-12: Draft first, then build Windows, then publish
+The Windows files used to be built after a release was public, so a failed build would have left it without them. Now the release stays a draft until all its files are there. Publishing one without its Windows files still builds them, as a fallback.
+
+## 2026-12: Windows keeps a recording's index in a second file
+An MP4 can't be opened without its index, which is written last. The Mac can write it in pieces with one setting. On Windows Rewind has its own MP4 writer, and keeping a separate list of samples was a smaller change than writing MP4s in pieces. The finished file is also the same ordinary kind as before.
+
+## 2026-12: Stop recording with 500 MB left
+Finishing a file needs some room, and a completely full drive causes trouble for everything else. Network drives that don't report their free space aren't checked.
+
+## 2026-12: Cleanup needs the full dated name
+Any file starting with "Replay " used to count, so a clip renamed to "Replay best clutch" could go to the Trash. The clip list still uses the looser rule, because showing too much does no harm.
+
+## 2026-12: No infinite replay in memory
+At 50 Mbps an hour is over 20 GB. Longer replays need older footage moved to the drive, which is planned but not built. A special compressed format was rejected: the video is already compressed.
+
+## 2026-12: Our own MP3 encoder (inferred)
+macOS has none, and neither do some editions of Windows. A library would have been the Mac app's only dependency. At 192 kbps a simple encoder is good enough for game sound.
+
+## 2026-12: Keys are read, not listened to
+"Record keys and clicks" asks the system about a fixed set of keys about 125 times a second, only while a game is in front. It doesn't hook the keyboard, so other keys are never seen. It's off by default.
+
+## 2026-12: The phone page isn't encrypted (inferred)
+A phone won't trust a certificate made by an app on your computer. The page is off by default, read-only, and its address has a random key. Settings says to use it on Wi-Fi you trust.
+
+## 2026-11: Notes are stored on the clip itself (inferred)
+A database would lose track of clips that are moved or renamed outside Rewind. Notes on the file go with it. They're lost on drives that can't hold them, such as exFAT on Windows, and that's accepted.
+
+## 2026-11: Every app's sound on its own track, but only the first plays (inferred)
+Players and Discord play the first track, so it has to be the full mix. The others are for picking sounds when you trim.
+
+## 2026-11: Originals are kept
+Trim, convert, share and Free up space write a new file. Whatever is replaced or removed goes to the Trash or Recycle Bin.
+
+## 2026-11: Rewind's own certificates (inferred)
+This avoids paying for a developer account for a free app. The updater trusts only a copy signed with the same certificate, which is what matters for updates. The cost is a warning at first launch.
+
+## 2026-11: Desktop Duplication before Windows.Graphics.Capture
+The newer method makes Windows hide the mouse pointer in some fullscreen games. Rewind falls back to it when duplication isn't available.
+
+## 2026-11: Rewind isn't hidden from screen sharing on Windows
+Hiding its windows also hid them from people watching through Discord, OBS or Teams. The clip holds its last frame while the overlay is open instead.
+
+## 2026-11: Encoder settings on Windows were measured
+Best quality preset, 2-second keyframes and a slightly lower bitrate gave smaller files at the same quality in `--quality-test`. AV1 uses the same settings without having been measured. The preset may cost FPS on some cards; see TECHNICAL_DEBT.
+
+## 2026-11: No B-frames, frequent keyframes
+Clips can then be cut and saved without re-encoding, which makes saving nearly instant. The cost is slightly larger files.
+
+## 2026-11: No hidden windows over a game on the Mac
+Any window on a fullscreen game's Space stops macOS sending the game's frames straight to the display. That costs FPS and adds lag.
+
+## 2026-11: Two native apps instead of one shared one (inferred)
+Capture, encoding and overlays are almost entirely system-specific, so little could be shared. The cost is that features are built twice and shared rules are kept in step by hand.

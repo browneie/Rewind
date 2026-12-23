@@ -29,6 +29,14 @@ static class App
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Error("task", e.Exception); e.SetObserved(); };
         app.Startup += (_, _) => tray = new Tray(args);
         app.Exit += (_, _) => tray?.Dispose();
+        // Windows is shutting down or signing out: it allows about 5 seconds, then ends Rewind. A recording that isn't
+        // done by then is finished the next time Rewind opens (Mp4Muxer.Recover).
+        app.SessionEnding += (_, _) =>
+        {
+            var wait = new DispatcherFrame();
+            Controller.Shared.FinishSavesAsync(4).ContinueWith(_ => wait.Continue = false);
+            Dispatcher.PushFrame(wait); // keeps the UI thread going, which the saves need to complete
+        };
         Log.Info($"Rewind {Assembly.GetExecutingAssembly().GetName().Version} starting on {Environment.OSVersion}");
         return app.Run();
     }
@@ -82,6 +90,7 @@ sealed class Tray : IDisposable
 
         _ = CaptureEngine.RequestBorderlessAsync();
         c.StartCleanupSchedule();
+        c.RecoverRecordings();
         PhoneServer.Update();
         Updater.CleanUpOldDownloads();
         if (s.CheckForUpdates)

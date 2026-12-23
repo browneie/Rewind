@@ -1,0 +1,24 @@
+# Builds the Mac app and runs its self-test on GitHub's Macs. Releases are built and signed by release.sh on a
+# Mac that has the "Rewind Release" certificate, not here.
+name: Mac
+
+on:
+  push:
+    branches: [main]
+    paths: &paths ['Sources/**', 'Resources/**', 'Package.swift', 'build.sh', '.github/workflows/mac.yml']
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: ./build.sh
+      - name: Self-test
+        run: build/Rewind.app/Contents/MacOS/Rewind --selftest "$RUNNER_TEMP/selftest"

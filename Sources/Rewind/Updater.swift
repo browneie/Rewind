@@ -71,6 +71,7 @@ final class Updater: ObservableObject {
                 }
                 if CommandLine.arguments.contains("--update-auto-install") { install(release) }
             } catch {
+                Log.error("update check", error)
                 state = userInitiated ? .failed("Couldn't check for updates: \(error.localizedDescription)") : .idle
                 if !userInitiated { Toast.release() }
             }
@@ -130,11 +131,13 @@ final class Updater: ObservableObject {
             do {
                 let newApp = try await Self.downloadAndVerify(release)
                 state = .installing
+                // Here rather than while quitting: waiting inside this task would block the save it waits for.
+                await Controller.shared.finishSaves()
                 try Self.launchSwap(newApp: newApp, dest: dest)
                 Toast.show("Installing Rewind \(release.version)", "Rewind will reopen in a moment.",
                            icon: "arrow.triangle.2.circlepath", tint: Theme.accent)
                 try? await Task.sleep(for: .milliseconds(800))
-                NSApp.terminate(nil) // finishes a running recording first, then the helper swaps and relaunches
+                NSApp.terminate(nil) // then the helper swaps and relaunches
             } catch {
                 fail("Update failed: \(error.localizedDescription)")
             }
@@ -142,6 +145,7 @@ final class Updater: ObservableObject {
     }
 
     private func fail(_ message: String) {
+        Log.info("update: " + message)
         state = .failed(message)
         Toast.show("Couldn't update Rewind", message, icon: "exclamationmark.triangle.fill", tint: .orange, duration: 8)
     }

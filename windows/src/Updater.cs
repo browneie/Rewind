@@ -186,6 +186,7 @@ sealed class Updater
         {
             var setup = await Task.Run(() => DownloadAndVerify(release));
             Set(Phase.Installing);
+            await Controller.Shared.FinishSavesAsync(120); // Setup only waits 20 seconds for Rewind to close
             // Setup closes Rewind the usual way (a recording in progress is saved), replaces it and reopens it.
             var mode = install.AllUsers ? "/ALLUSERS" : "/CURRENTUSER";
             Process.Start(new ProcessStartInfo(setup, $"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH=1 {mode}") { UseShellExecute = true });

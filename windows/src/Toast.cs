@@ -13,9 +13,10 @@ static class Toast
 {
     static ToastWindow? current;
     // While held (the launch update check) or while a pinned notice is up (the update offer), other notices
-    // wait; the most recent one shows once the way is clear.
+    // wait and show one after another once the way is clear. Only the newest few, so old news doesn't pile up.
     static bool held, pinnedUp;
-    static Action? waiting;
+    static readonly List<Action> waiting = new();
+    const int MostWaiting = 5;
 
     public static void Error(string title, Exception error) =>
         Show(title, error.Message, Sym.Error, Theme.Red, duration: 6);
@@ -40,8 +41,9 @@ static class Toast
 
     static void ShowWaiting()
     {
-        if (held || pinnedUp || waiting is not { } next) return;
-        waiting = null;
+        if (held || pinnedUp || waiting.Count == 0) return;
+        var next = waiting[0];
+        waiting.RemoveAt(0);
         next();
     }
 
@@ -57,7 +59,8 @@ static class Toast
 
         if (!pinned && (held || pinnedUp))
         {
-            waiting = () => Show(title, subtitle, icon, tint, duration, onClick, closable, button: button);
+            if (waiting.Count == MostWaiting) waiting.RemoveAt(0);
+            waiting.Add(() => Show(title, subtitle, icon, tint, duration, onClick, closable, button: button));
             return;
         }
         var old = current;
@@ -69,7 +72,9 @@ static class Toast
         w.Closed += (_, _) =>
         {
             if (current == w) current = null;
-            if (w.Pinned && !w.Replaced) { pinnedUp = false; ShowWaiting(); }
+            if (w.Replaced) return;
+            if (w.Pinned) pinnedUp = false;
+            ShowWaiting();
         };
         w.ShowFor(duration);
     }

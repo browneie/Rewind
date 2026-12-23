@@ -92,11 +92,25 @@ Requires Xcode 16 or later.
 
 ```bash
 ./build.sh            # build/Rewind.app for this Mac
+./version.sh X.Y.Z    # set the version number in every file that has it
 ./release.sh 2.6.0    # universal, signed .dmg in dist/
 .build/release/Rewind --selftest /tmp/rewind-test   # test capture → encode → MP4 without screen permission
 ```
 
 Builds are signed with a "Rewind Release" certificate from your keychain (not in this repo), falling back to an Apple Development certificate. Set `SIGN_IDENTITY=-` to sign ad-hoc. Keeping the same certificate means macOS keeps Rewind's Screen Recording permission across updates, and the updater only accepts apps signed with it. Sizes, roundness and text for the overlay are in [`Theme.swift`](Sources/Rewind/Theme.swift).
+
+If something goes wrong, `~/Library/Logs/Rewind/rewind.log` says what happened. It stays on your Mac, and names apps you captured and clips, so look through it before you share it.
+
+Changing the code? Start with [AGENTS.md](AGENTS.md): the rules, and where everything about how Rewind works is written down.
+
+### Releasing
+
+The Windows files are built before anyone can see the release, so a failed build never leaves a release without them:
+
+1. `./version.sh X.Y.Z`, commit, tag it `vX.Y.Z` and push both.
+2. `./release.sh X.Y.Z`, then `gh release create vX.Y.Z --draft --notes-file notes.md dist/Rewind-X.Y.Z-macOS.dmg`.
+3. `gh workflow run windows.yml -f tag=vX.Y.Z` builds, signs and attaches the Windows files to the draft.
+4. When the draft has all 5 files: `gh release edit vX.Y.Z --draft=false`.
 
 ## Known limitations
 

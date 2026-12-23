@@ -37,6 +37,7 @@ sealed class Mp4Muxer : IDisposable
     readonly byte[] ftyp;
     long position;
     bool finished;
+    BinaryWriter? journal;
 
     public Mp4Muxer(string path, bool fastStart)
     {
@@ -46,9 +47,132 @@ sealed class Mp4Muxer : IDisposable
         mdatStart = ftyp.Length;
         position = mdatStart + MdatHeader;
         if (fastStart) return;
-        fs = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.Read, 1 << 20);
+        var index = new FileStream(path + JournalSuffix, FileMode.Create, FileAccess.Write, FileShare.None);
+        try { fs = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.Read, 1 << 20); }
+        catch { index.Dispose(); File.Delete(path + JournalSuffix); throw; }
+        journal = new BinaryWriter(index);
+        try { File.SetAttributes(path + JournalSuffix, FileAttributes.Hidden); } catch { } // some drives have no hidden files
         fs.Write(ftyp);
         fs.Write(MdatHeaderBytes(0));
+    }
+
+    /// For Recover: carries on with a file that's already there.
+    Mp4Muxer(string path, FileStream existing)
+    {
+        this.path = path;
+        ftyp = BuildFtyp();
+        mdatStart = ftyp.Length;
+        position = mdatStart + MdatHeader;
+        fs = existing;
+    }
+
+    // MARK: Recovering a recording that was cut off
+
+    /// An MP4 can't be opened without the list of its samples, which goes in at the very end. While recording, that
+    /// list is also kept in a small file beside the recording, so a crash or a full drive doesn't cost the recording.
+    public const string JournalSuffix = ".rewind-index";
+
+    /// Makes sure what's recorded so far is on the drive. The samples go first, so the list isn't ahead of them.
+    public void Flush()
+    {
+        fs!.Flush(true);
+        journal!.Flush();
+        ((FileStream)journal.BaseStream).Flush(true);
+    }
+
+    /// Lets go of an unfinished file without deleting it, for Recover.
+    public void Keep()
+    {
+        finished = true;
+        try { fs?.Dispose(); } catch { } // on a full drive, the last buffered bytes don't fit
+        try { journal?.Dispose(); } catch { }
+    }
+
+    /// Finishes a recording that was cut off, from the list beside it. Returns its length: 0 when it had no video
+    /// yet (it's removed). Throws, leaving both files as they were, when it can't be finished now.
+    public static double Recover(string path)
+    {
+        var index = path + JournalSuffix;
+        if (!File.Exists(path)) return 0; // moved or in the Recycle Bin: the index stays in case it comes back
+        // Finished after all (only its index was left behind), or replaced since: the index must not touch it.
+        double seconds = 0;
+        try { seconds = Mp4Reader.Open(path).Video?.PresentedDuration ?? 0; } catch { }
+        if (seconds > 0) { File.Delete(index); return seconds; }
+        // Opened first and for itself: a recording still in progress holds this one.
+        using (var list = new FileStream(index, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 1 << 20);
+            var m = new Mp4Muxer(path, file);
+            m.ReadJournal(new BinaryReader(list), file.Length);
+            seconds = m.VideoSeconds;
+            // Not an empty recording: its index is damaged. Never thrown away by itself.
+            if (seconds <= 0 && file.Length > 1_000_000) throw new RewindException("The recording's index is damaged.");
+            if (seconds > 0)
+            {
+                file.SetLength(m.position);
+                m.Finish();
+            }
+        }
+        if (seconds <= 0) File.Delete(path);
+        File.Delete(index);
+        return seconds;
+    }
+
+    void JournalTrack(Track t)
+    {
+        if (this.journal is not { } journal) return;
+        void Bytes(byte[]? b) { journal.Write(b?.Length ?? -1); if (b != null) journal.Write(b); }
+        journal.Write((byte)'T');
+        journal.Write(t.IsVideo);
+        if (t.Video is { } v)
+        {
+            journal.Write((int)v.Codec); journal.Write(v.Width); journal.Write(v.Height); journal.Write(v.Fps);
+            Bytes(v.Vps); Bytes(v.Sps); Bytes(v.Pps); Bytes(v.SequenceHeader);
+            journal.Write(t.EditMediaTime);
+        }
+        else
+        {
+            journal.Write(t.SampleRate); journal.Write(t.Channels); journal.Write(t.Bitrate);
+            Bytes(t.AudioConfig);
+            journal.Write(t.EditMediaTime); journal.Write(t.DelaySamples); journal.Write(t.Name);
+        }
+    }
+
+    /// Up to the first sample that isn't wholly in the file, or where the list itself was cut off.
+    void ReadJournal(BinaryReader r, long fileLength)
+    {
+        byte[]? Bytes() { int n = r.ReadInt32(); return n < 0 ? null : r.ReadBytes(n); }
+        try
+        {
+            while (true)
+            {
+                switch (r.ReadByte())
+                {
+                    case (byte)'T':
+                        if (r.ReadBoolean())
+                        {
+                            var config = new CodecConfig
+                            {
+                                Codec = (VideoCodec)r.ReadInt32(), Width = r.ReadInt32(), Height = r.ReadInt32(), Fps = r.ReadInt32(),
+                                Vps = Bytes(), Sps = Bytes(), Pps = Bytes(), SequenceHeader = Bytes(),
+                            };
+                            AddVideo(config, r.ReadInt64());
+                        }
+                        else AddAudio(r.ReadInt32(), r.ReadInt32(), r.ReadInt32(), Bytes() ?? Array.Empty<byte>(), r.ReadInt64(), r.ReadInt64(), r.ReadString());
+                        break;
+                    case (byte)'S':
+                        int track = r.ReadByte(), size = r.ReadInt32();
+                        long dts = r.ReadInt64();
+                        bool sync = r.ReadBoolean();
+                        if (track >= tracks.Count || size < 0 || position + size > fileLength) return;
+                        AddSample(track, size, dts, sync);
+                        position += size;
+                        break;
+                    default: return;
+                }
+            }
+        }
+        catch (EndOfStreamException) { }
     }
 
     static byte[] MdatHeaderBytes(long size)
@@ -68,6 +192,7 @@ sealed class Mp4Muxer : IDisposable
             LastDuration = VideoTimescale / Math.Max(cfg.Fps, 1), EditMediaTime = editMediaTime,
         };
         tracks.Add(t);
+        JournalTrack(t);
         return tracks.Count - 1;
     }
 
@@ -82,6 +207,7 @@ sealed class Mp4Muxer : IDisposable
             EditMediaTime = editMediaTime, DelaySamples = delaySamples, Name = name,
         };
         tracks.Add(t);
+        JournalTrack(t);
         return tracks.Count - 1;
     }
 
@@ -91,6 +217,11 @@ sealed class Mp4Muxer : IDisposable
         AddSample(track, data.Length, dts, sync);
         fs!.Write(data);
         position += data.Length;
+        journal!.Write((byte)'S');
+        journal.Write((byte)track);
+        journal.Write(data.Length);
+        journal.Write(dts);
+        journal.Write(sync);
     }
 
     /// Clips only: a sample whose bytes are read when the file is written (e.g. from the clip being trimmed).
@@ -132,6 +263,9 @@ sealed class Mp4Muxer : IDisposable
             fs.Write(BuildMoov(0));
             fs.Flush(true);
             fs.Dispose();
+            if (journal == null) return;
+            try { journal.Dispose(); File.Delete(path + JournalSuffix); }
+            catch (Exception e) { Log.Error("recording index", e); } // the recording itself is finished
             return;
         }
 
@@ -165,8 +299,9 @@ sealed class Mp4Muxer : IDisposable
         finished = true;
         planned.Clear();
         if (fs == null) return;
-        try { fs.Dispose(); } catch { }
+        Keep();
         try { File.Delete(path); } catch { }
+        try { File.Delete(path + JournalSuffix); } catch { }
     }
 
     public void Dispose()

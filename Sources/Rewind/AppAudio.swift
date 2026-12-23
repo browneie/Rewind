@@ -89,11 +89,11 @@ final class AppAudioWatcher: @unchecked Sendable {
         do {
             let tap = try AppTap(objects: objects, track: track, onSample: onSample)
             lock.lock(); live[key] = tap; lock.unlock()
-            NSLog("Rewind: recording \(track.name(main: "")) on its own track")
+            Log.info("app sound: recording \(track.name(main: "")) on its own track")
         } catch {
             failed.insert(key)
             lock.lock(); live[key] = nil; lock.unlock()
-            NSLog("Rewind: can't record \(track.name(main: "")) on its own: \(error.localizedDescription)")
+            Log.error("app sound: can't record \(track.name(main: "")) on its own", error)
             if !reported {
                 reported = true
                 onProblem(error.localizedDescription)
@@ -305,16 +305,18 @@ final class AACTrackEncoder: @unchecked Sendable {
     private var inputFrames: Int64 = 0   // since `start`
     private var outputFrames: Int64 = 0  // packets written × 1024, since `start`
 
-    init(input: AVAudioFormat) throws {
+    /// `like`: an earlier encoder with the same output, whose sound this one continues in the same file.
+    init(input: AVAudioFormat, rate: Double? = nil, channels: Int = 2, bitRate: Int = 128_000, like: AACTrackEncoder? = nil) throws {
         inputRate = input.sampleRate
-        let rate = min(input.sampleRate, 48_000)
-        guard let out = AVAudioFormat(settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: rate, AVNumberOfChannelsKey: 2]),
+        let rate = rate ?? min(input.sampleRate, 48_000)
+        guard let out = AVAudioFormat(settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: rate, AVNumberOfChannelsKey: channels]),
               let conv = AVAudioConverter(from: input, to: out) else {
             throw RewindError("Couldn't set up an AAC encoder for \(Int(input.sampleRate)) Hz sound.")
         }
-        conv.bitRate = 128_000
+        conv.bitRate = bitRate
         converter = conv
         output = conv.outputFormat
+        if let like { formatDescription = like.formatDescription; return } // a file's track takes only one
         // The encoder's own description, with 1024 frames per packet (without it the packets have no timing).
         var asbd = conv.outputFormat.streamDescription.pointee
         if asbd.mFramesPerPacket == 0 { asbd.mFramesPerPacket = 1024 }
@@ -380,13 +382,69 @@ final class AACTrackEncoder: @unchecked Sendable {
         guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: kCFAllocatorDefault, dataBuffer: block,
                                                                    formatDescription: formatDescription, sampleCount: count,
                                                                    presentationTimeStamp: pts, packetDescriptions: descriptions,
-                                                                   sampleBufferOut: &sample) == noErr else { return nil }
+                                                                   sampleBufferOut: &sample) == noErr, let sample else { return nil }
+        // Says a decoder needs one packet to get going. AVAssetWriter only writes the warm-up down (markingWarmUp) with
+        // both of these, as Apple's own encoder sets them. The second isn't documented; the self-test checks the result.
+        CMSetAttachment(sample, key: kCMSampleBufferAttachmentKey_GradualDecoderRefresh, value: 1 as CFNumber,
+                        attachmentMode: kCMAttachmentMode_ShouldPropagate)
+        CMSetAttachment(sample, key: "IsGradualDecoderRefreshAuthoritative" as CFString, value: kCFBooleanTrue,
+                        attachmentMode: kCMAttachmentMode_ShouldPropagate)
         return sample
     }
 }
 
+/// Compresses system sound or the microphone as it arrives, so a replay doesn't hold it raw (23 MB a minute).
+/// Used from the capture's audio queue only.
+final class SoundCompressor {
+    private var encoder: AACTrackEncoder?
+    private var format: CMFormatDescription?
+    private var channels = 2
+    private var raw = false
+
+    func compress(_ sample: CMSampleBuffer) -> [CMSampleBuffer] {
+        guard let fmt = sample.formatDescription, sample.numSamples > 0 else { return [] }
+        if !raw, format != fmt { // the first sound, or the microphone changed
+            let count = CMAudioFormatDescriptionGetStreamBasicDescription(fmt).map { Int($0.pointee.mChannelsPerFrame) } ?? 0
+            if format == nil { channels = min(max(count, 1), 2) } // a file's track can't change after that
+            format = fmt
+            do {
+                guard 1...2 ~= count else { throw RewindError("\(count) channels") }
+                encoder = try AACTrackEncoder(input: AVAudioFormat(cmAudioFormatDescription: fmt), rate: 48_000, channels: channels,
+                                              bitRate: channels == 1 ? 96_000 : 192_000, like: encoder)
+            } catch {
+                Log.error("compressing sound as it arrives", error)
+                raw = encoder == nil // kept uncompressed, as files can take either but not both
+                encoder = nil
+            }
+        }
+        if raw { return sample.deepCopyAudio().map { [$0] } ?? [] }
+        guard let encoder, let format,
+              let pcm = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(cmAudioFormatDescription: format), frameCapacity: AVAudioFrameCount(sample.numSamples))
+        else { return [] }
+        pcm.frameLength = pcm.frameCapacity
+        guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sample, at: 0, frameCount: Int32(sample.numSamples), into: pcm.mutableAudioBufferList) == noErr
+        else { return [] }
+        return encoder.encode(pcm, pts: sample.presentationTimeStamp)
+    }
+}
+
 extension CMSampleBuffer {
-    /// Already AAC (an app's track): written to files as it is.
+    /// For the start of a file's track. The first 2112 samples of AAC are the encoder warming up; `left` counts down
+    /// what's still to be marked as that. Without it only Apple's players skip them, and in others the track is 44 ms late.
+    func markingWarmUp(_ left: inout Int64) -> CMSampleBuffer {
+        var copy: CMSampleBuffer?
+        guard left > 0, isAAC, let rate = formatDescription?.audioStreamBasicDescription?.mSampleRate,
+              CMSampleBufferCreateCopy(allocator: kCFAllocatorDefault, sampleBuffer: self, sampleBufferOut: &copy) == noErr, let copy else { return self }
+        let part = min(left, Int64(numSamples) * 1024) // a buffer can't be marked past its own end
+        left -= part
+        CMSetAttachment(copy, key: kCMSampleBufferAttachmentKey_TrimDurationAtStart,
+                        value: CMTimeCopyAsDictionary(CMTime(value: part, timescale: Int32(rate)), allocator: kCFAllocatorDefault),
+                        attachmentMode: kCMAttachmentMode_ShouldPropagate)
+        return copy
+    }
+    static let aacWarmUp: Int64 = 2112
+
+    /// Already AAC: written to files as it is.
     var isAAC: Bool {
         formatDescription.map { CMFormatDescriptionGetMediaSubType($0) == kAudioFormatMPEG4AAC } ?? false
     }

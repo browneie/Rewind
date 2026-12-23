@@ -15,7 +15,7 @@ final class Controller: ObservableObject {
     /// The game a recording in progress is from (ClipTags).
     private var recordingGame: String?
     @Published private(set) var captureInfo = ""
-    /// Replays and recordings still being written or mixed (the uninstaller waits for these).
+    /// Replays and recordings still being written or mixed (quitting, updating and uninstalling wait for these).
     private(set) var savesInFlight = 0
 
     let settings = Settings.shared
@@ -120,6 +120,12 @@ final class Controller: ObservableObject {
 
     func startReplay() {
         guard !replayActive else { return }
+        replayRetries = 0
+        beginReplay()
+    }
+
+    private func beginReplay() {
+        replayRetry?.cancel()
         router.replay.clear()
         router.replay.duration = Double(settings.replaySeconds)
         router.bufferReplay = true
@@ -181,6 +187,10 @@ final class Controller: ObservableObject {
 
     func startRecording() {
         guard !recording, let url = makeOutputURL(prefix: namePrefix("Recording"), ext: "mp4") else { return }
+        if let free = LiveRecorder.freeSpace(url), free < LiveRecorder.reserve {
+            Toast.show("The drive is almost full", "Make some room before recording.", icon: "externaldrive.fill.badge.exclamationmark", tint: .orange, duration: 6)
+            return
+        }
         var tracks: Set<AudioTrack> = []
         if settings.systemAudio { tracks.insert(.system) }
         if settings.microphone { tracks.insert(.mic) }
@@ -188,6 +198,12 @@ final class Controller: ObservableObject {
         let rec = LiveRecorder(url: url, tracks: tracks, knownFormats: router.audioFormats, soundName: engine.soundName)
         let engine = self.engine
         rec.requestKeyframe = { engine.forceKeyframe() }
+        rec.onProblem = { [weak rec] why in
+            Task { @MainActor in
+                let c = Controller.shared
+                if let rec, c.router.recorder === rec { c.stopRecording(because: why) }
+            }
+        }
         router.recorder = rec
         recordingGame = currentGame()
         recording = true
@@ -204,7 +220,8 @@ final class Controller: ObservableObject {
         }
     }
 
-    func stopRecording() {
+    /// `because`: why it's stopping by itself.
+    func stopRecording(because: String? = nil) {
         guard recording, let rec = router.recorder else { return }
         router.recorder = nil
         recording = false
@@ -223,8 +240,12 @@ final class Controller: ObservableObject {
                     await Controller.mixDown(rec.url, enabled: mix)
                     Controller.shared.tag(rec.url, game: game, inputs: inputs)
                     ClipLibrary.shared.refreshIfShown()
-                    Toast.show("Recording saved", "\(formatDuration(length)) · \(rec.url.lastPathComponent)",
-                               icon: "checkmark.circle.fill", tint: Theme.accent, duration: 5,
+                    if let because { Log.info("recording stopped by itself: " + because) }
+                    if rec.dropped > 0 { Log.info("recording left out \(rec.dropped) frames the drive couldn't keep up with") }
+                    let note = because.map { "\($0), so recording stopped · " } ?? (rec.dropped > 0 ? "The drive couldn't keep up, so parts skip · " : "")
+                    Toast.show("Recording saved", "\(note)\(formatDuration(length)) · \(rec.url.lastPathComponent)",
+                               icon: note.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
+                               tint: note.isEmpty ? Theme.accent : .orange, duration: note.isEmpty ? 5 : 10,
                                button: ("Copy", { ClipSharer.shared.copy(rec.url) })) { OverlayController.shared.show(preview: rec.url) }
                 case .failure(let error):
                     Toast.error("Recording failed", error)
@@ -234,6 +255,12 @@ final class Controller: ObservableObject {
         reconcile() // stops capture if replay is off, or applies settings that changed mid-recording
     }
 
+    /// Stops a recording and waits until everything being saved is on the drive.
+    func finishSaves() async {
+        if recording { stopRecording() }
+        for _ in 0..<600 where savesInFlight > 0 { try? await Task.sleep(for: .milliseconds(200)) } // 2 minutes at most
+    }
+
     /// Folds the mic into the clip's own sound when that setting is on (the mic keeps a track of its own too).
     /// Keeps the tracks separate if it fails.
     static func mixDown(_ url: URL, enabled: Bool) async {
@@ -241,6 +268,7 @@ final class Controller: ObservableObject {
         do {
             try await SoundTracks.mixMic(url)
         } catch {
+            Log.error("mixing the mic in", error)
             Toast.show("Kept separate audio tracks", "Mixing failed: \(error.localizedDescription)",
                        icon: "exclamationmark.triangle.fill", tint: .orange)
             try? await Task.sleep(for: .seconds(2))
@@ -346,14 +374,20 @@ final class Controller: ObservableObject {
             try await engine.start(sig)
             router.replay.soundName = engine.soundName
             isCapturing = true
+            captureStarted = Date()
             runningSignature = sig
             captureInfo = engine.info
+            Log.info("capturing: " + captureInfo)
             announceTarget(sig)
             updateInputs()
             return true
         } catch {
-            reportStartError(error)
+            // Trying again after capture stopped by itself: only the last failure is worth a notice.
+            let again = replayActive && !recording && (1..<Self.retryDelays.count).contains(replayRetries)
+            Log.error("start capture", error)
+            if !again { reportStartError(error) }
             failAll()
+            if again { retryReplay() }
             return false
         }
     }
@@ -398,9 +432,31 @@ final class Controller: ObservableObject {
     }
 
     private func captureDied(_ error: Error) {
+        let wasReplaying = replayActive
         markStopped()
         Toast.error("Capture stopped", error)
         failAll()
+        let ns = error as NSError
+        guard wasReplaying, !(ns.domain == SCStreamErrorDomain && ns.code == SCStreamError.userStopped.rawValue) else { return }
+        if Date().timeIntervalSince(captureStarted) > 60 { replayRetries = 0 }
+        retryReplay()
+    }
+
+    private static let retryDelays = [3.0, 10, 30, 60, 120]
+    private var captureStarted = Date.distantPast
+    private var replayRetries = 0
+    private var replayRetry: DispatchWorkItem?
+
+    /// Turns Instant Replay back on after capture stopped by itself (a display went away, the Mac slept).
+    private func retryReplay() {
+        guard replayRetries < Self.retryDelays.count else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.replayActive else { return }
+            self.beginReplay()
+        }
+        replayRetry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.retryDelays[replayRetries], execute: work)
+        replayRetries += 1
     }
 
     private func failAll() {
@@ -459,17 +515,20 @@ final class Controller: ObservableObject {
         let base = "\(prefix) \(f.string(from: Date()))"
         var url = dir.appendingPathComponent("\(base).\(ext)")
         var n = 2
-        while FileManager.default.fileExists(atPath: url.path) {
+        while FileManager.default.fileExists(atPath: url.path) || givenNames.contains(url.path) {
             url = dir.appendingPathComponent("\(base) (\(n)).\(ext)"); n += 1
         }
+        givenNames.insert(url.path)
         return url
     }
+    /// Names already given out: a clip that's still being saved has no file under its name yet.
+    private var givenNames: Set<String> = []
 }
 
 func formatDuration(_ s: Double) -> String {
     let t = Int(s.rounded())
     if t < 60 { return "\(t)s" }
-    return String(format: "%d:%02d", t / 60, t % 60)
+    return t < 3600 ? String(format: "%d:%02d", t / 60, t % 60) : String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60)
 }
 
 @MainActor func reveal(_ url: URL) {

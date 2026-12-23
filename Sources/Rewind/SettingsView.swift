@@ -613,7 +613,7 @@ struct SettingsPageView: View {
                                           resolution: s.resolution, codec: s.codec)
         let bitrate = CaptureMath.bitrate(size: size, fps: s.fps, quality: s.quality, codec: s.codec, customMbps: s.customMbps)
         let audioTracks = (s.systemAudio ? 1 : 0) + (s.microphone ? 1 : 0)
-        let bytes = Double(bitrate) / 8 * Double(s.replaySeconds) + Double(audioTracks * 384_000 * s.replaySeconds)
+        let bytes = Double(bitrate) / 8 * Double(s.replaySeconds) + Double(audioTracks * 24_000 * s.replaySeconds)
         let mem = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .memory)
         return "\(Int(size.width))×\(Int(size.height)) at ≈\(bitrate / 1_000_000) Mbps. The replay buffer uses about \(mem) of RAM."
     }

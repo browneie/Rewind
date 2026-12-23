@@ -1,0 +1,86 @@
+# Technical debt
+
+Known problems and limits. Add to this when you leave something behind, and move an entry to "Settled" when it's fixed.
+
+**High** can lose footage, break the app for many people, or needs a decision. **Medium** is noticeable or risky to leave. **Low** is a limit most people won't meet.
+
+## High
+
+### Restarting and a full drive are untested on a Windows PC
+- **Where:** `App.cs` (`SessionEnding`), `Writers.cs`, `Mp4Muxer.cs`
+- **What:** recording, Instant Replay, a game recording and recovery after a killed app all worked on a GTX 1050 Ti (2026-12-23). Restarting Windows while recording and filling the drive haven't been tried.
+- **Why it matters:** this is the main recording path.
+- **Fix:** try both by hand before the next release.
+
+### The licence of OBS game capture
+- **Where:** `ObsGameCapture.cs`, `windows/README.md`
+- **What:** the file's own note says OBS's hook is GPL-2.0 and that a shared copy of Rewind has to follow the GPL for it. Rewind is MIT. No OBS files are included, so the note may be too strict.
+- **Why it matters:** the project contradicts itself about its licence.
+- **Fix:** the owner decides: get advice, change the Windows app's licence, or leave the feature out of public builds. It's experimental and off by default.
+
+## Medium
+
+### One sync check sometimes fails (Windows)
+- **Where:** `SelfTest.Inspect`, on HEVC clips whose sound was mixed again by Trim
+- **What:** on a GTX 1050 Ti the worst marker was 20 ms off in one run, just over the limit, and 10 ms in the next. The cause isn't known, so the limit wasn't raised.
+- **Fix:** run it with `REWIND_SELFTEST_DEBUG=1`, which prints each marker, until it happens again.
+
+### A hitch when a recording switches to game capture (Windows)
+- **Where:** `CaptureEngine.cs`
+- **What:** one measured recording had a 147 ms gap in its first 0.7 seconds, while OBS's hook took over from Desktop Duplication. The game itself didn't stutter.
+- **Fix:** start the file after the switch, if people notice it.
+
+### FPS loss reported on an NVIDIA 40-series card (Windows)
+- **Where:** probably `EncoderTuning` in `VideoEncoder.cs`
+- **What:** one user's report; the cause isn't known. The first suspect is the best-quality preset (`QualityVsSpeed: 100`).
+- **Fix:** get that PC's `rewind.log`, then compare presets with `--bench` in a game. **Risk:** a faster preset lowers quality at the same bitrate.
+
+### Restarting after capture fails hasn't been seen working
+- **Where:** `Controller.captureDied` / `CaptureDied`, and on the Mac `CaptureEngine.stream(_:didStopWithError:)`
+- **What:** replay turning itself back on, and app-sound recorders stopping, were written from reading the code.
+- **Fix:** unplug a display, or restart the graphics driver, while Instant Replay is on.
+
+### Shared rules are kept in step by hand
+- **Where:** everything in [Shared rules](ARCHITECTURE.md#shared-rules)
+- **What:** nothing fails if one app changes and the other doesn't. Some tests use the same examples, copied by hand.
+- **Fix:** one file of examples that both self-tests read, once a mismatch actually happens or a rule changes. **Risk:** none.
+
+### No warning about vulnerable packages
+- **Where:** repository settings
+- **What:** Dependabot alerts are off. Secret scanning is on.
+- **Fix:** the owner turns them on under Settings → Advanced Security.
+
+### Compressed sound hasn't been tried with real capture (Mac)
+- **Where:** `SoundCompressor` in `AppAudio.swift`, `CaptureEngine.swift`
+- **What:** tests feed it made-up sound, including a microphone that changes format. It hasn't recorded a real microphone or Bluetooth headset.
+- **Fix:** record with each before the next release, and switch microphones while recording.
+
+## Low
+
+| Where | What | Fix, when it matters |
+|---|---|---|
+| `LiveRecorder` (Mac) | apps first heard during a recording get no track of their own; they're still in the main sound | write app sound to a second file and join them at the end |
+| `LiveRecorder` (Mac) | a recording has no sound for its first 0.05 seconds, while AAC warms up (marked `shortcut:`) | keep the last few packets from before it started |
+| `ClipWriter` (Mac) | a replay's sound ends about 0.04 seconds before its picture, because the last packets are still being compressed | flush the encoder when saving |
+| `PhoneServer` | no limit on connections, and no encryption | a limit is a few lines; encryption needs a different design |
+| `Sound.swift`, `AppAudio.cs` | a big volume boost can sound saturated (marked `shortcut:`) | a look-ahead limiter |
+| `Mp4Muxer.cs` | after a power cut, the last seconds of a repaired recording may be damaged, because the index can reach the drive before the picture does | a larger index buffer, which costs a few seconds in an ordinary crash |
+| `Mp4Muxer.cs` | a repaired recording can have one extra copy of the main sound when it has app tracks | keep the choice of tracks in the index |
+| `Mp4Muxer.cs` | deleting an unrepaired recording leaves its small hidden index behind | remove indexes that have had no recording for a month |
+| `Clips.cs`, `Overlay.cs`, `SettingsWindow.cs` | long files (about 2,000, 1,700 and 1,050 lines) | split off a part when you're changing it anyway, not for its own sake |
+| both, mostly `Clips.swift` | many errors are ignored without a comment; most are harmless | check them as you touch each file |
+| `Bench.cs`, `QualityTest.cs` | AV1's settings were never measured | run `--quality-test` on a card with AV1 |
+| Overlay, hotkeys, updating | no automatic tests | try them by hand before a release |
+
+## Settled
+
+| When | What |
+|---|---|
+| Unreleased | a full drive or a crash lost the whole recording |
+| Unreleased | quitting, updating or shutting down could cut off a save |
+| Unreleased | cleanup could take clips renamed to something like "Replay best clutch" |
+| Unreleased | trimming the Mac replay's sound got slower the longer the replay was: 3.3% of a core per track at 20 minutes, 17% at an hour, now about nothing |
+| Unreleased | the Mac kept system sound and mic uncompressed: 23 MB a minute per track, now about 1.4 |
+| Unreleased | app sound tracks from the Mac were 44 ms late in players not made by Apple |
+| Unreleased | the Mac app had no log, and no build or test on GitHub |
+| Unreleased | a slow drive could fill the memory (Windows) or skip frames silently (Mac) |

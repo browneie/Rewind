@@ -26,7 +26,7 @@ sealed class Controller
     bool appWasRunning;
     int retargetAttempts;
     Task? finishing;
-    /// Replays and recordings still being written (quitting and uninstalling wait for these).
+    /// Replays and recordings still being written (quitting, updating and uninstalling wait for these).
     public int SavesInFlight { get; private set; }
 
     Controller()
@@ -147,6 +147,13 @@ sealed class Controller
     public void StartReplay()
     {
         if (ReplayActive) return;
+        replayRetries = 0;
+        BeginReplay();
+    }
+
+    void BeginReplay()
+    {
+        replayRetry?.Stop();
         Router.Replay.Clear();
         Router.Replay.Duration = settings.ReplaySeconds;
         Router.Replay.SetAudioGroups(ReplayAudioGroups());
@@ -213,6 +220,11 @@ sealed class Controller
     public void StartRecording()
     {
         if (Recording || MakeOutputPath(NamePrefix("Recording"), "mp4") is not { } path) return;
+        if (LiveRecorder.FreeSpace(path) < LiveRecorder.Reserve)
+        {
+            Toast.Show("The drive is almost full", "Make some room before recording.", Sym.Warning, Theme.Orange, duration: 6);
+            return;
+        }
         var tracks = new List<AudioTrack>();
         if (settings.SystemAudio) tracks.Add(AudioTrack.System);
         if (settings.Microphone) tracks.Add(AudioTrack.Mic);
@@ -224,6 +236,7 @@ sealed class Controller
         recordingClock = Clock.Seconds(Clock.Now);
         UpdateInputs();
         Changed();
+        rec.OnProblem = why => ui.BeginInvoke(() => { if (Router.Recorder == rec) StopRecording(why); });
         engine.ForceKeyframe();
         Reconcile(ok =>
         {
@@ -234,7 +247,8 @@ sealed class Controller
         });
     }
 
-    public Task StopRecording()
+    /// `because`: why it's stopping by itself.
+    public Task StopRecording(string? because = null)
     {
         if (!Recording || Router.Recorder is not { } rec) return finishing ?? Task.CompletedTask;
         Router.Recorder = null;
@@ -255,7 +269,9 @@ sealed class Controller
                 double length = await rec.FinishAsync();
                 Tag(rec.Path, game, rec.Span is { } span ? keys?.Part(span.Start, span.End) : null);
                 ClipLibrary.RefreshIfShown();
-                Toast.Show("Recording saved", $"{Format.Duration(length)} · {Path.GetFileName(rec.Path)}", Sym.Check, Theme.Accent, duration: 5,
+                var note = because != null ? because.TrimEnd('.') + ", so recording stopped · " : rec.Dropped > 0 ? "The drive couldn't keep up, so parts skip · " : "";
+                Toast.Show("Recording saved", $"{note}{Format.Duration(length)} · {Path.GetFileName(rec.Path)}",
+                    note.Length == 0 ? Sym.Check : Sym.Warning, note.Length == 0 ? Theme.Accent : Theme.Orange, duration: note.Length == 0 ? 5 : 10,
                     onClick: () => OverlayController.Show(rec.Path), button: ("Copy", () => ClipSharer.Copy(rec.Path)));
             }
             catch (Exception e)
@@ -353,7 +369,8 @@ sealed class Controller
     {
         string? app = IsCapturing ? engine.CapturedApp
             : settings.CaptureAppId.Length > 0 && settings.CaptureAppName.Length > 0 && AppTarget.IsRunning(settings.CaptureAppId)
-                ? settings.CaptureAppName : null;
+                // Its window's name now: the same program can be another game than when it was chosen (javaw.exe).
+                ? AppTarget.FindWindow(settings.CaptureAppId)?.Name ?? settings.CaptureAppName : null;
         return app != null && settings.ClipPrefix(app) is { } prefix ? prefix : fallback;
     }
 
@@ -440,6 +457,7 @@ sealed class Controller
         {
             await engine.StartAsync(sig);
             IsCapturing = true;
+            captureStarted = DateTime.UtcNow;
             runningSignature = sig;
             CaptureInfo = engine.Info;
             UpdatePause();
@@ -452,8 +470,11 @@ sealed class Controller
         catch (Exception e)
         {
             Log.Error("start capture", e);
-            Toast.Error("Couldn't start capture", e);
+            // Trying again after capture stopped by itself: only the last failure is worth a notice.
+            bool again = ReplayActive && !Recording && replayRetries > 0 && replayRetries < RetryDelays.Length;
+            if (!again) Toast.Error("Couldn't start capture", e);
             FailAll();
+            if (again) RetryReplay();
             return false;
         }
     }
@@ -503,9 +524,28 @@ sealed class Controller
 
     void CaptureDied(Exception error)
     {
+        bool wasReplaying = ReplayActive;
         MarkStopped();
         Toast.Error("Capture stopped", error);
         FailAll();
+        if (!wasReplaying) return;
+        if (DateTime.UtcNow - captureStarted > TimeSpan.FromMinutes(1)) replayRetries = 0;
+        RetryReplay();
+    }
+
+    static readonly double[] RetryDelays = { 3, 10, 30, 60, 120 };
+    DateTime captureStarted;
+    int replayRetries;
+    DispatcherTimer? replayRetry;
+
+    /// Turns Instant Replay back on after capture stopped by itself (a display went away, the graphics driver restarted).
+    void RetryReplay()
+    {
+        if (replayRetries >= RetryDelays.Length) return;
+        replayRetry?.Stop();
+        var timer = replayRetry = new DispatcherTimer(DispatcherPriority.Normal, ui) { Interval = TimeSpan.FromSeconds(RetryDelays[replayRetries++]) };
+        timer.Tick += (_, _) => { timer.Stop(); if (!ReplayActive) BeginReplay(); };
+        timer.Start();
     }
 
     void FailAll()
@@ -528,9 +568,12 @@ sealed class Controller
         }
         var b = $"{prefix} {DateTime.Now:yyyy-MM-dd 'at' HH.mm.ss}";
         var path = Path.Combine(dir, $"{b}.{ext}");
-        for (int n = 2; File.Exists(path); n++) path = Path.Combine(dir, $"{b} ({n}).{ext}");
+        for (int n = 2; File.Exists(path) || givenNames.Contains(path); n++) path = Path.Combine(dir, $"{b} ({n}).{ext}");
+        givenNames.Add(path);
         return path;
     }
+    /// Names already given out: a clip that's still being saved has no file under its name yet.
+    readonly HashSet<string> givenNames = new(StringComparer.OrdinalIgnoreCase);
 
     public static void Reveal(string path)
     {
@@ -538,11 +581,42 @@ sealed class Controller
         catch (Exception e) { Log.Error("reveal", e); }
     }
 
+    /// Stops a recording and waits until everything being saved is on the drive, or `seconds` have passed.
+    public async Task FinishSavesAsync(double seconds)
+    {
+        if (Recording) _ = StopRecording();
+        var watch = Stopwatch.StartNew();
+        while (SavesInFlight > 0 && watch.Elapsed.TotalSeconds < seconds) await Task.Delay(100);
+    }
+
+    /// Finishes recordings a crash or power cut left behind.
+    public void RecoverRecordings()
+    {
+        var dir = settings.OutputDirectory;
+        Task.Run(() =>
+        {
+            if (!Directory.Exists(dir)) return;
+            foreach (var index in Directory.GetFiles(dir, "*" + Mp4Muxer.JournalSuffix))
+            {
+                var path = index[..^Mp4Muxer.JournalSuffix.Length];
+                try
+                {
+                    double seconds = Mp4Muxer.Recover(path);
+                    if (seconds <= 0) continue;
+                    Log.Info($"recovered {Path.GetFileName(path)}: {seconds:F1}s");
+                    Toast.Show("Recording recovered", $"Rewind closed before it was finished · {Format.Duration(seconds)} · {Path.GetFileName(path)}",
+                        Sym.Check, Theme.Accent, duration: 8, onClick: () => OverlayController.Show(path));
+                }
+                catch (Exception e) { Log.Error("recovering " + Path.GetFileName(path), e); } // tried again next time
+            }
+        }).ContinueWith(t => { if (t.Exception != null) Log.Error("recovering recordings", t.Exception); });
+    }
+
     public async Task ShutdownAsync()
     {
-        if (Recording) await Task.WhenAny(StopRecording(), Task.Delay(8000));
-        else if (finishing != null) await Task.WhenAny(finishing, Task.Delay(8000));
-        for (int i = 0; SavesInFlight > 0 && i < 100; i++) await Task.Delay(100);
+        if (Recording || SavesInFlight > 0)
+            Toast.Show("Finishing your clip", "Rewind quits when it's saved.", Sym.Hourglass, Theme.Accent, duration: 30);
+        await FinishSavesAsync(120);
         Router.BufferReplay = false;
         ReplayActive = false;
         try { await Task.WhenAny(engine.StopAsync(), Task.Delay(3000)); } catch { }
@@ -554,7 +628,7 @@ static class Format
     public static string Duration(double s)
     {
         int t = (int)Math.Round(s);
-        return t < 60 ? $"{t}s" : $"{t / 60}:{t % 60:00}";
+        return t < 60 ? $"{t}s" : t < 3600 ? $"{t / 60}:{t % 60:00}" : $"{t / 3600}:{t / 60 % 60:00}:{t % 60:00}";
     }
 
     /// "12.3 MB", like Explorer (1 MB = 1,000,000 bytes here, as upload limits count them).
