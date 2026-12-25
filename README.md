@@ -35,7 +35,7 @@ Pick one in Settings → Overlay.
 | **Split** | Actions on the left, a player with your newest clip on the right |
 | **Console** | One solid panel: actions and capture info on the left, the clip and a filmstrip on the right |
 | **Sidebar** | A full-height panel that slides in from the right, in light, dark or matching your system |
-| **Text** (Mac) | Plain words down the left over a soft blur, without dimming the game. Settings and clips open beside them |
+| **Text** (Mac) | Plain words down the left over a soft blur, without dimming the game. Settings and clips open in the middle |
 
 In the player, **Space** plays or pauses and **← →** step a frame. **Esc** closes the overlay, or goes back if you're in Settings (or have a clip open in Text).
 

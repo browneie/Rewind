@@ -751,7 +751,7 @@ private struct SidebarClipRow: View {
 // MARK: - Text
 
 /// Plain words down the left edge over a blur that fades into the game, which isn't dimmed. Settings, all clips or
-/// the open clip show beside the menu, and the blur reaches out behind them.
+/// the open clip show in the middle, and the blur reaches out behind them.
 struct TextLayout: View {
     let close: () -> Void
     @ObservedObject private var c = Controller.shared
@@ -772,8 +772,10 @@ struct TextLayout: View {
             let left = edge + menuWidth + gap
             let room = CGSize(width: geo.size.width - left - edge, height: geo.size.height - edge * 2)
             let width = contentWidth(room)
+            // In the middle of the screen, or just clear of the menu when the screen is too narrow for that.
+            let x = max(left, (geo.size.width - (width ?? 0)) / 2)
             ZStack(alignment: .topLeading) {
-                blur(solid: width.map { left + $0 } ?? menuWidth)
+                blur(solid: width.map { x + $0 } ?? menuWidth)
                     .animation(.easeOut(duration: 0.2), value: width)
                 TimelineView(.periodic(from: .now, by: 1)) { _ in menu }
                     .frame(width: menuWidth, height: room.height, alignment: .leading)
@@ -784,7 +786,7 @@ struct TextLayout: View {
                         // A click that just misses something in here shouldn't close the overlay.
                         .contentShape(Rectangle()).onTapGesture {}
                         .frame(height: room.height)
-                        .offset(x: left, y: edge)
+                        .offset(x: x, y: edge)
                 }
             }
         }
@@ -804,14 +806,18 @@ struct TextLayout: View {
         return size.width / size.height
     }
 
+    /// The fade eases in and out: a straight one shows an edge where it starts.
+    private static let easing = Array(stride(from: 0.0, through: 1, by: 0.1))
+
     private func blur(solid: CGFloat) -> some View {
         ZStack {
             GlassBackground()
             Theme.panelBase.opacity(0.5)
         }
         .frame(width: solid + fade)
-        .mask(LinearGradient(stops: [.init(color: .black, location: solid / (solid + fade)), .init(color: .clear, location: 1)],
-                             startPoint: .leading, endPoint: .trailing))
+        .mask(LinearGradient(stops: Self.easing.map { t in
+            .init(color: .black.opacity(1 - t * t * (3 - 2 * t)), location: (solid + fade * t) / (solid + fade))
+        }, startPoint: .leading, endPoint: .trailing))
         .allowsHitTesting(false)
     }
 
@@ -857,13 +863,13 @@ struct TextLayout: View {
         lib.showAll = true
     }
 
-    // MARK: Beside it
+    // MARK: In the middle
 
     @ViewBuilder private func content(width: CGFloat, height: CGFloat) -> some View {
         if let page = state.settings {
             settings(page).frame(height: min(height, 760))
         } else if lib.showAll {
-            allClips.frame(height: min(height, 760))
+            allClips.frame(maxHeight: min(height, 760))
         } else if let item = preview.item {
             clip(item, width: width)
         }
@@ -904,6 +910,7 @@ struct TextLayout: View {
                 .padding(2) // room for the outline
             }
             .scrollIndicators(.never)
+            .frame(maxHeight: CGFloat((lib.items.count + 1) / 2) * (Theme.s(42) + 14)) // no taller than its rows, so a few sit centred
         }
     }
 

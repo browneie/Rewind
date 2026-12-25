@@ -61,10 +61,10 @@ Known problems and limits. Add to this when you leave something behind, and move
 - **What:** Dependabot alerts are off. Secret scanning is on.
 - **Fix:** the owner turns them on under Settings → Advanced Security.
 
-### The Text layout is only on the Mac, and hasn't been seen over a real game
+### The Text layout is only on the Mac, and clicking past it hasn't been tried
 - **Where:** `TextLayout` in `Layouts.swift`; nothing yet in `windows/src/Overlay.cs`
-- **What:** it was drawn to pictures at two screen sizes, which can't show the blur of what's behind the window. That blur fading out, and a click on the undimmed game closing the overlay, weren't tried.
-- **Fix:** open it over a fullscreen game before the next release, then build the same layout on Windows.
+- **What:** it was seen over Minecraft's title screen in a window. A click on the undimmed game should close the overlay; that wasn't tried, nor was a fullscreen game.
+- **Fix:** try both before the next release, then build the same layout on Windows.
 
 ### App sound with a headset hasn't been tried since it changed (Mac)
 - **Where:** `AppTap` in `AppAudio.swift`
