@@ -738,7 +738,9 @@ struct SettingsPageView: View {
             ColorWheelPicker(hex: $s.accentHex)
                 .overlay(alignment: .bottom) { Rectangle().fill(st.rowLine).frame(height: 1) }
         }
-        SliderRow(title: "Dim the game", value: $s.overlayDim, range: 0...0.9)
+        if s.overlayLayout != .text { // Text never dims it
+            SliderRow(title: "Dim the game", value: $s.overlayDim, range: 0...0.9)
+        }
         if s.overlayLayout != .console {
             SliderRow(title: "Player size", hint: s.overlayLayout == .classic ? "In the Gallery"
                                                   : s.overlayLayout == .sidebar ? "How wide the Sidebar is" : nil,

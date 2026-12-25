@@ -78,7 +78,7 @@ extension Color {
 /// Overlay layouts, chosen in Settings → Overlay.
 /// The raw values are what's saved; "panes" is kept for Split so existing settings carry over.
 enum OverlayLayout: String, CaseIterable, Identifiable {
-    case classic, panes, console, sidebar
+    case classic, panes, console, sidebar, text
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -86,6 +86,7 @@ enum OverlayLayout: String, CaseIterable, Identifiable {
         case .panes: "Split"
         case .console: "Console"
         case .sidebar: "Sidebar"
+        case .text: "Text"
         }
     }
     var label: String {
@@ -94,6 +95,7 @@ enum OverlayLayout: String, CaseIterable, Identifiable {
         case .panes: "Split (actions beside a player)"
         case .console: "Console (one solid panel)"
         case .sidebar: "Sidebar (slides in from the right)"
+        case .text: "Text (plain words over a soft blur)"
         }
     }
     /// The layout a saved value stands for; the old Tiles layout became Console.

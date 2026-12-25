@@ -50,6 +50,7 @@ final class OverlayController {
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
+        p.ignoresMouseEvents = false // said outright, or clicks on see-through parts go to the game (Text doesn't dim it)
         p.level = .screenSaver
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         p.onCancel = { [weak self] in self?.hide() }
@@ -82,6 +83,7 @@ final class OverlayController {
             }
             if preview.isTrimming { return e } // the trim bar handles Return (Trim) and Esc (Cancel)
             if e.keyCode == 53, ClipLibrary.shared.showAll { withAnimation(.easeOut(duration: 0.15)) { ClipLibrary.shared.showAll = false }; return nil }
+            if e.keyCode == 53, Settings.shared.overlayLayout == .text, preview.item != nil { preview.close(); return nil } // back to the menu
             if e.keyCode == 53 { self?.hide(); return nil } // Esc
             if preview.item?.isVideo == true, e.modifierFlags.intersection([.command, .control, .option]).isEmpty {
                 switch e.keyCode {
@@ -137,7 +139,9 @@ struct OverlayView: View {
 
     var body: some View {
         ZStack(alignment: s.overlayLayout == .classic ? .top : .center) {
-            Color.black.opacity(s.overlayLayout == .sidebar && !state.open ? 0 : Theme.dim)
+            // Text leaves the game as it is; the area still takes clicks, to close the overlay.
+            Color.black.opacity(s.overlayLayout == .text || (s.overlayLayout == .sidebar && !state.open) ? 0 : Theme.dim)
+                .contentShape(Rectangle())
                 .ignoresSafeArea().onTapGesture(perform: close)
             let sheet = state.settings != nil && s.overlayLayout == .panes
             Group {
@@ -146,6 +150,7 @@ struct OverlayView: View {
                 case .panes: panes
                 case .console: ConsoleLayout(close: close)
                 case .sidebar: SidebarLayout(close: close)
+                case .text: TextLayout(close: close)
                 }
             }
             .opacity(sheet ? 0 : 1).allowsHitTesting(!sheet) // the settings sheet replaces Split while it's up

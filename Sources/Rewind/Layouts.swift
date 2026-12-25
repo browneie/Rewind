@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// The Console and Sidebar overlay layouts. Classic and Split live in Overlay.swift.
+// The Console, Sidebar and Text overlay layouts. Classic and Split live in Overlay.swift.
 
 // MARK: - Shared pieces
 
@@ -54,6 +54,20 @@ private struct Media: View {
                 }
             } else {
                 Text("Clips and screenshots you save show up here.").font(.system(size: 13)).foregroundStyle(empty)
+            }
+        }
+    }
+}
+
+/// A settings tab's pages, one under the other.
+private struct TabPages: View {
+    let tab: SettingsTab
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(tab.pages) { page in
+                if tab.pages.count > 1 { SettingsGroupTitle(title: page.title) }
+                SettingsPageView(page: page)
             }
         }
     }
@@ -491,13 +505,8 @@ struct SidebarLayout: View {
             .padding(.horizontal, pad)
             .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(tab.pages) { pg in
-                        if tab.pages.count > 1 { SettingsGroupTitle(title: pg.title) }
-                        SettingsPageView(page: pg)
-                    }
-                }
-                .padding(.horizontal, pad).padding(.bottom, 20).padding(.top, tab.pages.count > 1 ? 0 : 8)
+                TabPages(tab: tab)
+                    .padding(.horizontal, pad).padding(.bottom, 20).padding(.top, tab.pages.count > 1 ? 0 : 8)
             }
             .id(tab)
             HStack(spacing: 22) {
@@ -734,6 +743,270 @@ private struct SidebarClipRow: View {
         }
         .buttonStyle(.plain)
         .overlay(DragOut(url: item.url) { ClipPreview.shared.open(item); opened() })
+        .onHover { hover = $0 }
+        .help(item.url.lastPathComponent)
+    }
+}
+
+// MARK: - Text
+
+/// Plain words down the left edge over a blur that fades into the game, which isn't dimmed. Settings, all clips or
+/// the open clip show beside the menu, and the blur reaches out behind them.
+struct TextLayout: View {
+    let close: () -> Void
+    @ObservedObject private var c = Controller.shared
+    @ObservedObject private var s = Settings.shared
+    @ObservedObject private var lib = ClipLibrary.shared
+    @ObservedObject private var preview = ClipPreview.shared
+    @ObservedObject private var state = OverlayState.shared
+    @ObservedObject private var sharer = ClipSharer.shared
+    @ObservedObject private var mp3 = MP3Saver.shared
+
+    private let edge = Theme.s(38), menuWidth = Theme.s(230), gap = Theme.s(28), fade = Theme.s(270)
+    private let style = SettingsStyle(text: .white, muted: .white.opacity(0.6), value: .white.opacity(0.8), line: .white.opacity(0.2),
+                                      rowLine: .clear, selected: nil, selectedText: Color(hex: 0x04140A), hover: .white.opacity(0.06),
+                                      radius: 7, segmentWidth: 330)
+
+    var body: some View {
+        GeometryReader { geo in
+            let left = edge + menuWidth + gap
+            let room = CGSize(width: geo.size.width - left - edge, height: geo.size.height - edge * 2)
+            let width = contentWidth(room)
+            ZStack(alignment: .topLeading) {
+                blur(solid: width.map { left + $0 } ?? menuWidth)
+                    .animation(.easeOut(duration: 0.2), value: width)
+                TimelineView(.periodic(from: .now, by: 1)) { _ in menu }
+                    .frame(width: menuWidth, height: room.height, alignment: .leading)
+                    .offset(x: edge, y: edge)
+                if let width {
+                    content(width: width, height: room.height)
+                        .frame(width: width)
+                        // A click that just misses something in here shouldn't close the overlay.
+                        .contentShape(Rectangle()).onTapGesture {}
+                        .frame(height: room.height)
+                        .offset(x: left, y: edge)
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .onDisappear { lib.showAll = false }
+    }
+
+    private func contentWidth(_ room: CGSize) -> CGFloat? {
+        if state.settings != nil || lib.showAll { return min(640, room.width) }
+        guard let item = preview.item else { return nil }
+        // What's left for the picture once its title and buttons have their lines.
+        return min(Theme.s(s.playerSize), room.width, max((room.height - Theme.s(120)) * aspect(item), 420))
+    }
+
+    private func aspect(_ item: ClipItem) -> CGFloat {
+        guard let size = lib.sizes[item.url], size.width > 0, size.height > 0 else { return 1.6 }
+        return size.width / size.height
+    }
+
+    private func blur(solid: CGFloat) -> some View {
+        ZStack {
+            GlassBackground()
+            Theme.panelBase.opacity(0.5)
+        }
+        .frame(width: solid + fade)
+        .mask(LinearGradient(stops: [.init(color: .black, location: solid / (solid + fade)), .init(color: .clear, location: 1)],
+                             startPoint: .leading, endPoint: .trailing))
+        .allowsHitTesting(false)
+    }
+
+    // MARK: Menu
+
+    private var menu: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer(minLength: 0)
+            TextAction(title: c.replayActive ? "Save replay" : Theme.replayTitle,
+                       detail: c.replayActive ? "last \(formatDuration(c.bufferedSeconds))" : "off",
+                       key: (c.replayActive ? s.hotkey(.saveReplay) : s.hotkey(.toggleReplay)).shown,
+                       action: { c.replayActive ? c.saveReplay() : c.startReplay() }, right: { c.toggleReplay() })
+                .help(c.replayActive ? "Right-click to turn off" : "Click to turn on")
+            SaveMoreMenu().font(.system(size: Theme.s(11))).foregroundStyle(style.muted).padding(.bottom, 6)
+            TextAction(title: c.recording ? "Stop recording" : Theme.recordTitle,
+                       detail: c.recording ? formatDuration(Date().timeIntervalSince(c.recordingStart ?? Date())) : nil,
+                       detailColor: Theme.record, key: s.hotkey(.toggleRecording).shown,
+                       action: { c.toggleRecording() }, right: { c.toggleRecording() })
+            TextAction(title: Theme.screenshotTitle, key: s.hotkey(.screenshot).shown, flashOnTap: true,
+                       action: { c.screenshot() }, right: { c.screenshot() })
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(lib.items.prefix(2)) { TextClip(item: $0, selected: $0 == preview.item, open: open) }
+                if lib.total > 0 { TextButton(title: "All clips", color: .white, action: showAll) }
+            }
+            .padding(.top, 24)
+            Spacer(minLength: 0)
+            TextButton(title: Theme.settingsLabel, color: .white) {
+                if state.settings != nil { state.settings = nil } else { preview.close(); state.settings = .video }
+            }
+        }
+        .font(.system(size: Theme.s(12), weight: .medium))
+    }
+
+    private func open(_ item: ClipItem) {
+        state.settings = nil
+        lib.showAll = false
+        preview.open(item)
+    }
+
+    private func showAll() {
+        state.settings = nil
+        preview.close()
+        lib.showAll = true
+    }
+
+    // MARK: Beside it
+
+    @ViewBuilder private func content(width: CGFloat, height: CGFloat) -> some View {
+        if let page = state.settings {
+            settings(page).frame(height: min(height, 760))
+        } else if lib.showAll {
+            allClips.frame(height: min(height, 760))
+        } else if let item = preview.item {
+            clip(item, width: width)
+        }
+    }
+
+    private func settings(_ page: SettingsPage) -> some View {
+        let tab = SettingsTab.holding(page)
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 24) {
+                ForEach(SettingsTab.allCases) { t in
+                    Button { state.settings = t.pages[0] } label: {
+                        Text(t.title).font(.system(size: Theme.s(14), weight: .medium)).opacity(t == tab ? 1 : 0.6).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            ScrollView { TabPages(tab: tab) }
+                .scrollIndicators(.never)
+                .id(tab)
+        }
+        .environment(\.settingsStyle, style)
+    }
+
+    private var allClips: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Text("All clips").font(.system(size: Theme.s(14), weight: .medium))
+                Text("\(lib.total)").font(.system(size: Theme.s(10))).foregroundStyle(style.muted)
+                Spacer()
+                TextButton(title: Theme.folderLabel, color: .white) { close(); c.openClipsFolder() }.font(.system(size: Theme.s(11)))
+            }
+            GameFilter()
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
+                          alignment: .leading, spacing: 14) {
+                    ForEach(lib.items) { TextClip(item: $0, selected: false, open: open) }
+                }
+                .padding(2) // room for the outline
+            }
+            .scrollIndicators(.never)
+        }
+    }
+
+    private func clip(_ item: ClipItem, width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Media(item: item, empty: style.muted)
+                .frame(width: width, height: width / aspect(item))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            if item.isVideo, preview.isTrimming || preview.convertProgress != nil {
+                SaveAsRow()
+            } else {
+                HStack(spacing: 8) {
+                    ClipTitle(item: item, font: .system(size: Theme.s(12), weight: .medium)).layoutPriority(1)
+                    StarButton(item: item)
+                    Text(lib.details(item)).font(.system(size: Theme.s(10))).foregroundStyle(style.muted).lineLimit(1)
+                }
+                TwinLink(item: item).font(.system(size: Theme.s(10))).foregroundStyle(style.muted)
+                FlowLayout(spacing: 6, across: 20) {
+                    if item.isVideo {
+                        TextButton(title: preview.isSavingTrim ? "Saving…" : "Trim", color: .white) { preview.beginTrim() }
+                            .disabled(preview.isSavingTrim)
+                    }
+                    TextButton(title: sharer.buttonTitle(for: item.url), color: .white) { sharer.copy(item.url) }
+                    if item.isVideo {
+                        TextButton(title: mp3.buttonTitle(for: item.url), color: .white) { mp3.save(item.url) }
+                            .help("Save the clip's sound as an MP3, next to it")
+                        TextButton(title: "Save frame", color: .white) { preview.saveFrame() }.help("Save this frame as a picture")
+                    }
+                    TextButton(title: "Rename", color: .white) { preview.beginRename() }
+                    TextButton(title: "Show in Finder", color: .white) { let url = item.url; close(); reveal(url) }
+                    TextButton(title: "Delete", color: .white) { preview.close(); lib.trash(item) }
+                }
+                .font(.system(size: Theme.s(11), weight: .medium))
+            }
+        }
+    }
+}
+
+/// One of Text's actions: a large word, with a detail beside it that turns into the hotkey on hover.
+private struct TextAction: View {
+    let title: String
+    var detail: String? = nil
+    var detailColor = Color.white.opacity(0.6)
+    let key: String?
+    var flashOnTap = false
+    let action: () -> Void
+    let right: () -> Void
+    @State private var hover = false
+    @State private var flash = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(title).font(.system(size: Theme.s(22), weight: .medium)).opacity(hover ? 1 : 0.78)
+            if hover, let key {
+                Text(key).foregroundStyle(.white.opacity(0.6))
+            } else if let detail {
+                Text(detail).monospacedDigit().foregroundStyle(detailColor)
+            }
+        }
+        .lineLimit(1)
+        .padding(.vertical, 6)
+        .opacity(flash ? 0.3 : 1)
+        .overlay(ClickCatcher(onHover: { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }, onPress: { _ in },
+                              onLeft: { fire(action) }, onRight: { fire(right) }))
+    }
+
+    private func fire(_ f: () -> Void) {
+        if flashOnTap { flash = true; withAnimation(.easeOut(duration: 0.35)) { flash = false } }
+        f()
+    }
+}
+
+private struct TextClip: View {
+    let item: ClipItem
+    let selected: Bool
+    let open: (ClipItem) -> Void
+    @ObservedObject private var lib = ClipLibrary.shared
+    @State private var hover = false
+
+    var body: some View {
+        Button { open(item) } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    Color.white.opacity(0.06)
+                    if let t = lib.thumbs[item.url] {
+                        Image(nsImage: t).resizable().aspectRatio(contentMode: .fill).frame(width: Theme.s(68), height: Theme.s(42)).clipped()
+                    }
+                }
+                .frame(width: Theme.s(68), height: Theme.s(42))
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(selected ? Theme.accent : .clear, lineWidth: 2))
+                .overlay(alignment: .topTrailing) { FavoriteBadge(url: item.url) }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.displayName).font(.system(size: Theme.s(11), weight: .medium))
+                    Text(timeAgo(item.date)).font(.system(size: Theme.s(10))).foregroundStyle(.white.opacity(0.6))
+                }
+                .lineLimit(1)
+            }
+            .opacity(hover || selected ? 1 : 0.85)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(DragOut(url: item.url) { open(item) })
         .onHover { hover = $0 }
         .help(item.url.lastPathComponent)
     }

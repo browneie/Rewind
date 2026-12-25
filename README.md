@@ -15,7 +15,7 @@ A ShadowPlay-style screen recorder for macOS. Rewind keeps the last few minutes 
 - **Record a display or one app**: pick an app (a game, say) and only its windows and sound are recorded.
 - **Hardware encoding**: H.264 or HEVC on the Apple media engine, at up to 240 fps. Light on the CPU and GPU while you play.
 - **Audio**: system sound and/or your mic, mixed into one track or kept as separate tracks.
-- **Overlay** (⌥Z): works over fullscreen games. You can play, trim, convert and delete clips right in the overlay, and change every setting there too. It has four layouts.
+- **Overlay** (⌥Z): works over fullscreen games. You can play, trim, convert and delete clips right in the overlay, and change every setting there too. It has four layouts, and a fifth on the Mac.
 - **Trim and convert**: cut a clip and save it as H.264 or HEVC, at any quality from "much smaller file" to "original", or as a short GIF. You hear the sounds you've picked at their volumes while you trim.
 - **Session recap**: when a game closes, Rewind offers the clips you saved in it to keep or delete.
 - **Keys and clicks** (Settings → Video): draw the keys you pressed on a clip when you trim it. Only a few game keys and the mouse buttons are looked at, only while a game is in front.
@@ -35,8 +35,9 @@ Pick one in Settings → Overlay.
 | **Split** | Actions on the left, a player with your newest clip on the right |
 | **Console** | One solid panel: actions and capture info on the left, the clip and a filmstrip on the right |
 | **Sidebar** | A full-height panel that slides in from the right, in light, dark or matching your system |
+| **Text** (Mac) | Plain words down the left over a soft blur, without dimming the game. Settings and clips open beside them |
 
-In the player, **Space** plays or pauses and **← →** step a frame. **Esc** closes the overlay, or goes back if you're in Settings.
+In the player, **Space** plays or pauses and **← →** step a frame. **Esc** closes the overlay, or goes back if you're in Settings (or have a clip open in Text).
 
 ## Hotkeys
 
