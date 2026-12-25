@@ -90,7 +90,7 @@ private final class SampleFeed: @unchecked Sendable {
     private var chunks: ArraySlice<ReplayChunk>
     private var rest: [CMSampleBuffer]
     private var loaded: ArraySlice<CMSampleBuffer> = []
-    private var warmUp = CMSampleBuffer.aacWarmUp
+    private var timeline = SoundTimeline()
     private(set) var error: Error?
 
     init(_ snap: ReplaySnapshot, track: AudioTrack?, from start: CMTime) {
@@ -123,9 +123,12 @@ private final class SampleFeed: @unchecked Sendable {
     /// nil at the end, or when a chunk can't be read (see `error`).
     func next() -> CMSampleBuffer? {
         do {
-            guard let sample = try first() else { return nil }
-            loaded.removeFirst()
-            return track == nil ? sample : sample.markingWarmUp(&warmUp)
+            while let sample = try first() {
+                loaded.removeFirst()
+                if track == nil { return sample }
+                if let placed = timeline.place(sample) { return placed }
+            }
+            return nil
         } catch { self.error = error; return nil }
     }
 }
@@ -166,7 +169,7 @@ final class LiveRecorder: @unchecked Sendable {
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var audioInputs: [AudioTrack: AVAssetWriterInput] = [:]
-    private var warmUp: [AudioTrack: Int64] = [:]
+    private var timelines: [AudioTrack: SoundTimeline] = [:]
     private var startPTS: CMTime = .invalid
     private var lastPTS: CMTime = .invalid
     private var finished = false
@@ -248,7 +251,8 @@ final class LiveRecorder: @unchecked Sendable {
         guard let ain = audioInputs[track], sample.presentationTimeStamp >= startPTS,
               ain.isReadyForMoreMediaData else { return }
         // shortcut: AAC's warm-up costs the recording's first 0.05 s of sound; keep the last few packets if that ever matters.
-        ain.append(sample.markingWarmUp(&warmUp[track, default: CMSampleBuffer.aacWarmUp]))
+        guard let placed = timelines[track, default: SoundTimeline()].place(sample) else { return }
+        ain.append(placed)
     }
 
     private func makeWriter(videoFormat: CMFormatDescription, start: CMTime) throws {

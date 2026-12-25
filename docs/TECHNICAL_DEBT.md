@@ -61,6 +61,11 @@ Known problems and limits. Add to this when you leave something behind, and move
 - **What:** Dependabot alerts are off. Secret scanning is on.
 - **Fix:** the owner turns them on under Settings → Advanced Security.
 
+### App sound with a headset hasn't been tried since it changed (Mac)
+- **Where:** `AppTap` in `AppAudio.swift`
+- **What:** with a headset that has a microphone, the app's sound is now read without the headset in the device. The layout and rate were checked, but no sound was recorded that way.
+- **Fix:** before the next release, record two apps with a Bluetooth headset, join a call partway through, and play each app's track.
+
 ### Compressed sound hasn't been tried with real capture (Mac)
 - **Where:** `SoundCompressor` in `AppAudio.swift`, `CaptureEngine.swift`
 - **What:** tests feed it made-up sound, including a microphone that changes format. It hasn't recorded a real microphone or Bluetooth headset.

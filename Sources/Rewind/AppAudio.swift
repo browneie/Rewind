@@ -74,8 +74,8 @@ final class AppAudioWatcher: @unchecked Sendable {
             if key == selfKey || skip.contains(key) || failed.contains(key) { continue }
             let objects = Set(procs.map(\.object))
             if let tap = current[key] {
-                // A new helper process started making sound: tap it too.
-                guard !objects.isSubset(of: tap.objects) else { continue }
+                // A new helper process started making sound: tap it too. Or the sound now comes at another rate.
+                guard !objects.isSubset(of: tap.objects) || !tap.isCurrent else { continue }
                 tap.stop()
                 start(key, objects: objects, track: tap.track)
                 continue
@@ -181,6 +181,7 @@ final class AppTap: @unchecked Sendable {
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var deviceID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
+    private var rate = 0.0
     private let queue: DispatchQueue
 
     init(objects: Set<AudioObjectID>, track: AudioTrack, onSample: @escaping @Sendable (CMSampleBuffer, AudioTrack) -> Void) throws {
@@ -197,14 +198,6 @@ final class AppTap: @unchecked Sendable {
         try Self.check(AudioHardwareCreateProcessTap(desc, &tap), "Couldn't tap \(name)'s sound")
         tapID = tap
 
-        var asbd: AudioStreamBasicDescription = AudioProcesses.property(tap, kAudioTapPropertyFormat, AudioStreamBasicDescription())
-        guard asbd.mSampleRate > 0, let format = AVAudioFormat(streamDescription: &asbd) else {
-            stop()
-            throw RewindError("Couldn't read \(name)'s sound format.")
-        }
-        let encoder: AACTrackEncoder
-        do { encoder = try AACTrackEncoder(input: format) } catch { stop(); throw error }
-
         var description: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Rewind: \(name)",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
@@ -213,7 +206,7 @@ final class AppTap: @unchecked Sendable {
             kAudioAggregateDeviceTapAutoStartKey: true,
             kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true, kAudioSubTapUIDKey: desc.uuid.uuidString]],
         ]
-        // The speakers keep the device's clock.
+        // The speakers keep the device's clock. Not a headset: its microphone would come along, ahead of the app's sound.
         if let output = Self.defaultOutputUID() {
             description[kAudioAggregateDeviceMainSubDeviceKey] = output
             description[kAudioAggregateDeviceSubDeviceListKey] = [[kAudioSubDeviceUIDKey: output]]
@@ -222,6 +215,16 @@ final class AppTap: @unchecked Sendable {
         do { try Self.check(AudioHardwareCreateAggregateDevice(description as CFDictionary, &device), "Couldn't read \(name)'s sound") }
         catch { stop(); throw error }
         deviceID = device
+
+        // The sound comes at the device's rate, which isn't always the one the tap itself gives.
+        guard var asbd = Self.inputFormat(device), asbd.mSampleRate > 0, let format = AVAudioFormat(streamDescription: &asbd) else {
+            stop()
+            throw RewindError("Couldn't read \(name)'s sound format.")
+        }
+        rate = asbd.mSampleRate
+        let encoder: AACTrackEncoder
+        // Always 48 kHz: a file's track can't change when the device does.
+        do { encoder = try AACTrackEncoder(input: format, rate: 48_000) } catch { stop(); throw error }
 
         let track = self.track
         var proc: AudioDeviceIOProcID?
@@ -238,6 +241,9 @@ final class AppTap: @unchecked Sendable {
             try Self.check(AudioDeviceStart(device, proc), "Couldn't start reading \(name)'s sound")
         } catch { stop(); throw error }
     }
+
+    /// False once the device runs at another rate (a headset going into a call), or is gone.
+    var isCurrent: Bool { Self.inputFormat(deviceID)?.mSampleRate == rate }
 
     func stop() {
         if deviceID != kAudioObjectUnknown {
@@ -271,10 +277,25 @@ final class AppTap: @unchecked Sendable {
         return buffer
     }
 
+    private static func inputs(_ device: AudioObjectID) -> [AudioObjectID] {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &ids) == noErr ? ids : []
+    }
+
+    /// What the tap's device hands over. The tap is its only input.
+    private static func inputFormat(_ device: AudioObjectID) -> AudioStreamBasicDescription? {
+        inputs(device).first.map { AudioProcesses.property($0, kAudioStreamPropertyVirtualFormat, AudioStreamBasicDescription()) }
+    }
+
+    /// nil when it has a microphone.
     private static func defaultOutputUID() -> String? {
         let device: AudioObjectID = AudioProcesses.property(AudioObjectID(kAudioObjectSystemObject),
                                                             kAudioHardwarePropertyDefaultSystemOutputDevice, AudioObjectID(0))
-        guard device != 0 else { return nil }
+        guard device != 0, inputs(device).isEmpty else { return nil }
         var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal,
                                               mElement: kAudioObjectPropertyElementMain)
         var uid: Unmanaged<CFString>?
@@ -387,6 +408,23 @@ final class AACTrackEncoder: @unchecked Sendable {
         return sample
     }
 
+    /// A packet of silence, by number of channels.
+    static let silentPacket: [UInt32: Data] = {
+        var found: [UInt32: Data] = [:]
+        for channels: UInt32 in 1...2 {
+            guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: channels),
+                  let quiet = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000),
+                  let encoder = try? AACTrackEncoder(input: format, rate: 48_000, channels: Int(channels)) else { continue }
+            quiet.frameLength = quiet.frameCapacity
+            for buffer in UnsafeMutableAudioBufferListPointer(quiet.mutableAudioBufferList) { memset(buffer.mData!, 0, Int(buffer.mDataByteSize)) }
+            // The last one: the encoder has settled by then.
+            guard let last = encoder.encode(quiet, pts: .zero).last, let size = try? last.sampleSizes().last,
+                  let data = try? last.dataBuffer?.dataBytes() else { continue }
+            found[channels] = data.suffix(size)
+        }
+        return found
+    }()
+
     /// Says a decoder needs one packet to get going. AVAssetWriter only writes the warm-up down (markingWarmUp) with
     /// both of these, as Apple's own encoder sets them. The second isn't documented; the self-test checks the result.
     static func noteWarmUp(_ sample: CMSampleBuffer) {
@@ -432,6 +470,29 @@ final class SoundCompressor {
     }
 }
 
+/// Puts one sound track's packets in a file. Files hold AAC packets back to back whatever their times say, so without
+/// this a gap (an app that went quiet) would close up, and everything after it would play too early.
+struct SoundTimeline {
+    private var warmUp = CMSampleBuffer.aacWarmUp
+    private var end: CMTime?
+
+    /// `sample` as it goes in the file: marked as warm-up at the start, with silence in front after a gap.
+    /// nil when its time is already taken.
+    mutating func place(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
+        guard sample.isAAC, let rate = sample.formatDescription?.audioStreamBasicDescription?.mSampleRate else { return sample }
+        var sample = sample
+        let start = end ?? sample.presentationTimeStamp
+        let gap = Int(((sample.presentationTimeStamp - start).seconds * rate / 1024).rounded()) // what's left over is under half a packet
+        guard gap >= 0 else { return nil }
+        if gap > 0 {
+            do { sample = try sample.after(silentPackets: gap, from: start) }
+            catch { Log.error("a gap in the sound", error) } // early sound is better than no clip
+        }
+        end = start + CMTime(value: Int64(sample.numSamples) * 1024, timescale: Int32(rate))
+        return sample.markingWarmUp(&warmUp)
+    }
+}
+
 extension CMSampleBuffer {
     /// For the start of a file's track. The first 2112 samples of AAC are the encoder warming up; `left` counts down
     /// what's still to be marked as that. Without it only Apple's players skip them, and in others the track is 44 ms late.
@@ -447,6 +508,31 @@ extension CMSampleBuffer {
         return copy
     }
     static let aacWarmUp: Int64 = 2112
+
+    /// The same packets with silent ones before them, in one buffer that starts at `start`.
+    fileprivate func after(silentPackets count: Int, from start: CMTime) throws -> CMSampleBuffer {
+        guard let format = formatDescription, let data = try dataBuffer?.dataBytes(),
+              let silent = AACTrackEncoder.silentPacket[format.audioStreamBasicDescription?.mChannelsPerFrame ?? 0] else {
+            throw RewindError("Couldn't fill a gap in the sound.")
+        }
+        var bytes = Data(capacity: silent.count * count + data.count)
+        for _ in 0..<count { bytes.append(silent) }
+        bytes.append(data)
+        var offset: Int64 = 0
+        let packets = (Array(repeating: silent.count, count: count) + (try sampleSizes())).map { size in
+            defer { offset += Int64(size) }
+            return AudioStreamPacketDescription(mStartOffset: offset, mVariableFramesInPacket: 0, mDataByteSize: UInt32(size))
+        }
+        let block = try CMBlockBuffer(length: bytes.count)
+        try bytes.withUnsafeBytes { try block.replaceDataBytes(with: $0) }
+        var out: CMSampleBuffer?
+        let status = CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format,
+                                                                          sampleCount: packets.count, presentationTimeStamp: start,
+                                                                          packetDescriptions: packets, sampleBufferOut: &out)
+        guard status == noErr, let out else { throw RewindError("Couldn't fill a gap in the sound (\(status)).") }
+        AACTrackEncoder.noteWarmUp(out)
+        return out
+    }
 
     /// Already AAC: written to files as it is.
     var isAAC: Bool {

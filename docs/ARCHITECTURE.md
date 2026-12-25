@@ -122,6 +122,7 @@ Known differences:
 |---|---|
 | `LiveRecorder`, `ClipWriter`, `Mp4Muxer` | a mistake loses footage. Test a full drive and a killed app, not only a normal recording |
 | AAC's warm-up (Mac): `markingWarmUp`, `SoundCompressor` | wrong marks make sound 44 ms late, but only outside Apple's players. Check a saved clip with ffmpeg too |
+| App sound (Mac): `AppTap`, `SoundTimeline` | a device with a microphone in the tap's device records that microphone. Files close gaps between AAC packets, so quiet stretches have to be filled |
 | `ReplayBuffer.setInGame`, `Controller.updateLongReplay` | they decide what's written to the drive: a mistake could put someone's messages there |
 | `ReplayBuffer` trimming | it runs for every frame while a game is running |
 | `CaptureAnchor` (Mac) | its window must exist but never be on screen, or fullscreen games lose FPS |

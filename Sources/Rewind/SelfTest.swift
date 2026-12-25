@@ -630,8 +630,8 @@ enum SelfTest {
         return ok
     }
 
-    /// Sound compressed as it arrives stays in time with the picture, in a clip that starts partway through and with
-    /// a microphone that changes format on the way. There's a click at half past every second.
+    /// Sound compressed as it arrives stays in time with the picture, in a clip that starts partway through, with
+    /// a microphone that changes format on the way and an app at another rate that goes quiet for a moment. There's a click at half past every second.
     private static func testSoundTiming(dir: URL) -> Bool {
         let url = dir.appendingPathComponent("selftest-timing.mp4")
         try? FileManager.default.removeItem(at: url)
@@ -650,6 +650,14 @@ enum SelfTest {
         feed(.mic, rate: 48_000, channels: 1, from: 0, to: 4, mic)
         feed(.mic, rate: 44_100, channels: 2, from: 4, to: 6, mic)
         do {
+            let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
+            let app = try AACTrackEncoder(input: format, rate: 48_000)
+            for start in stride(from: 0, to: 6 * 44_100, by: 480) where !(4.6..<5.0 ~= Double(start) / 44_100) {
+                guard let sample = clicks(format, start: start, base: base), let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480) else { continue }
+                pcm.frameLength = 480
+                CMSampleBufferCopyPCMDataIntoAudioBufferList(sample, at: 0, frameCount: 480, into: pcm.mutableAudioBufferList)
+                for s in app.encode(pcm, pts: sample.presentationTimeStamp) { replay.appendAudio(s, track: .app("Quiet")) }
+            }
             let encoder = try VideoEncoder(width: 640, height: 360, fps: 60, codec: .h264, bitrate: 1_000_000) { replay.append(EncodedFrame($0)) }
             for i in 0..<360 {
                 var pb: CVPixelBuffer?
@@ -675,8 +683,8 @@ enum SelfTest {
         guard saved else { return false }
         let worst = clicksOff(url, from: start, atLeast: 3)
         print("sound timing: clicks off by at most " + worst.map { String(format: "%.1f ms", $0 * 1000) }.joined(separator: ", ") + String(format: "; %.2f s of sound before the clip", held))
-        // After the microphone changes, it may be off by up to one packet (21 ms).
-        let ok = worst.count == 2 && worst[0] < 0.005 && worst[1] < 0.022 && 0...1.6 ~= held && marksWarmUp(url, tracks: 2)
+        // After the microphone changes, or an app was quiet, it may be off by up to one packet (21 ms).
+        let ok = worst.count == 3 && worst[0] < 0.005 && worst[1] < 0.022 && worst[2] < 0.022 && 0...1.6 ~= held && marksWarmUp(url, tracks: 3)
         if !ok { print("FAIL sound timing") }
         return ok
     }

@@ -2,6 +2,11 @@
 
 What changed for users, newest first. Full notes are on the [releases page](https://github.com/browneie/Rewind/releases).
 
+## Unreleased
+
+- Mac: with a headset that has a microphone, app sound tracks could hold the headset's microphone instead of the app, even with "Record microphone" off. Now they only ever hold the app.
+- Mac: app sound tracks no longer play too fast, or too early after the app was quiet for a moment. You'd hear it after picking sounds or volumes in Trim. Clips saved before this keep the problem, but their main sound is fine.
+
 ## 2.7.0 (2026-12-23)
 
 - Long replays: go back hours instead of 20 minutes. Older footage of your games is kept on the drive, up to a limit you set. Off by default. **Save more** in the overlay saves a longer stretch, or an earlier game.
