@@ -43,7 +43,7 @@ Known problems and limits. Add to this when you leave something behind, and move
 
 ### FPS loss reported on an NVIDIA 40-series card (Windows)
 - **Where:** probably `EncoderTuning` in `VideoEncoder.cs`
-- **What:** one user's report; the cause isn't known. The first suspect is the best-quality preset (`QualityVsSpeed: 100`).
+- **What:** one user's report, and another that Rewind uses more of an RTX 5070 than OBS; the cause isn't known. The first suspect is the best-quality preset (`QualityVsSpeed: 100`). Settings → Video → Encoder preset now offers lighter ones, but nobody has measured what they save.
 - **Fix:** get that PC's `rewind.log`, then compare presets with `--bench` in a game. **Risk:** a faster preset lowers quality at the same bitrate.
 
 ### Restarting after capture fails hasn't been seen working

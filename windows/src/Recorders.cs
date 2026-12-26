@@ -13,10 +13,11 @@ sealed record Recorder(string Name)
     public int? Mbps { get; init; }
     public Resolution? Resolution { get; init; }
     public VideoCodec? Codec { get; init; }
+    public EncoderPreset? Preset { get; init; }
     public string? Folder { get; init; }
     public Dictionary<HotkeyAction, Hotkey> Hotkeys { get; init; } = new();
 
-    bool Empty => (ReplaySeconds ?? Fps ?? Mbps) == null && Resolution == null && Codec == null && Folder == null && Hotkeys.Count == 0;
+    bool Empty => (ReplaySeconds ?? Fps ?? Mbps) == null && Resolution == null && Codec == null && Preset == null && Folder == null && Hotkeys.Count == 0;
 
     public const string NvidiaKey = @"Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS", AmdKey = @"Software\AMD\DVR",
                         GameBarKey = @"Software\Microsoft\Windows\CurrentVersion\GameDVR";
@@ -99,15 +100,21 @@ sealed record Recorder(string Name)
         // "Same as the stream" has no recording encoder of its own.
         bool own = advanced ? Get("AdvOut/RecEncoder") is { } e && e != "none" : Get("SimpleOutput/RecQuality") is { } q && q != "Stream";
         int? kbps = null;
+        string? chosen = null;
         if (!advanced && !own) kbps = Number("SimpleOutput/VBitrate");
         else if (advanced && own && encoder.Length > 0)
         {
             using var json = JsonDocument.Parse(encoder);
             var root = json.RootElement;
+            // OBS 31 calls it "preset", older versions "preset2".
+            foreach (var name in new[] { "preset2", "preset" })
+                if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String) chosen = p.GetString();
             if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("bitrate", out var rate) && rate.TryGetInt32(out int n)
                 && root.TryGetProperty("rate_control", out var how) && how.GetString() is "CBR" or "VBR") kbps = n;
         }
         var codec = own ? Get(part + "RecEncoder") ?? "" : "";
+        // Only NVIDIA's are numbered, p1 (fastest) to p7. OBS leaves its own default, p5, out of its files.
+        if (codec.Contains("nvenc")) chosen ??= "p5"; else chosen = null;
         double? fps = Number("Video/FPSType") switch
         {
             1 => Number("Video/FPSInt"),
@@ -121,6 +128,7 @@ sealed record Recorder(string Name)
             Mbps = kbps is >= 1000 and <= CaptureMath.MaxMbps * 1000 ? (int)Math.Round(kbps.Value / 1000.0) : null,
             Resolution = Number("Video/OutputCY") is { } height && Enum.IsDefined((Resolution)height) && height > 0 ? (Resolution)height : null,
             Codec = codec == "" ? null : codec.Contains("av1") ? VideoCodec.Av1 : codec.Contains("hevc") || codec.Contains("265") ? VideoCodec.Hevc : VideoCodec.H264,
+            Preset = chosen switch { "p1" or "p2" => EncoderPreset.Fastest, "p3" or "p4" or "p5" => EncoderPreset.Balanced, "p6" or "p7" => EncoderPreset.Best, _ => null },
             Folder = Existing(Get(part + (advanced ? "RecFilePath" : "FilePath"))),
             Hotkeys = Known((HotkeyAction.SaveReplay, ObsKeys(Get("Hotkeys/ReplayBuffer"), "ReplayBuffer.Save")),
                             (HotkeyAction.ToggleRecording, ObsKeys(Get("Hotkeys/OBSBasic.StartRecording"), "bindings"))),
@@ -204,6 +212,7 @@ sealed record Recorder(string Name)
         Fps is { } f ? $"Frame rate: {f} fps" : null,
         Resolution is { } r ? $"Resolution: {r.Label()}" : null,
         Usable is { } c ? $"Codec: {c.Label()}" : null,
+        Preset is { } p ? $"Encoder preset: {p.Label()}" : null,
         Mbps is { } m ? $"Bitrate: {m} Mbps" : null,
     }.Concat(Free(s).Select(h => $"{h.Key.Label()}: {h.Value.Display}")).OfType<string>());
 
@@ -213,6 +222,7 @@ sealed record Recorder(string Name)
         if (Fps is { } f) s.Fps = f;
         if (Resolution is { } r) s.Resolution = r;
         if (Usable is { } c) s.Codec = c;
+        if (Preset is { } p) s.EncoderPreset = p;
         if (Mbps is { } m) { s.CustomMbps = m; s.Quality = Quality.Custom; }
         foreach (var (action, key) in Free(s).ToList()) s.SetHotkey(key, action);
         if (folder && Folder != null) s.OutputDirectory = Folder;

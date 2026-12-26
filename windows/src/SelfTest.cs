@@ -655,14 +655,19 @@ static class SelfTest
         var simple = Recorder.Obs("\uFEFF[Output]\r\nMode=Simple\r\n[SimpleOutput]\r\nFilePath=" + folder.Replace("\\", "\\\\") + "\r\nRecQuality=Stream\r\nVBitrate=12000\r\nRecRBTime=45\r\nRecEncoder=nvenc_hevc\r\n[Video]\r\nFPSCommon=59.94\r\nOutputCY=1080\r\n" +
                                   "[Hotkeys]\r\nReplayBuffer={\"ReplayBuffer.Save\":[{\"key\":\"OBS_KEY_F9\"}]}\r\nOBSBasic.StartRecording={\"bindings\":[{\"control\":true,\"key\":\"OBS_KEY_NUM5\"}]}\r\n", "");
         var advanced = Recorder.Obs("[Output]\nMode=Advanced\n[AdvOut]\nRecEncoder=obs_nvenc_hevc_tex\nRecRBTime=2\n[SimpleOutput]\nRecRBTime=45\n[Video]\nFPSType=1\nFPSInt=144\nOutputCY=900\n", "{\"bitrate\":50000,\"rate_control\":\"CBR\"}");
+        static EncoderPreset? Preset(string encoder, string json) => Recorder.Obs($"[Output]\nMode=Advanced\n[AdvOut]\nRecEncoder={encoder}\n", json).Preset;
+        bool presets = Preset("obs_nvenc_av1_tex", "{\"preset\":\"p7\"}") == EncoderPreset.Best && Preset("jim_av1_nvenc", "{\"preset2\":\"p1\"}") == EncoderPreset.Fastest &&
+                       Preset("obs_nvenc_av1_tex", "") == EncoderPreset.Balanced && Preset("h264_texture_amf", "{\"preset\":\"quality\"}") == null && simple.Preset == null &&
+                       EncoderTuning.For(VideoCodec.Av1) == new EncoderTuning(QualityVsSpeed: 100, KeyframeSeconds: 2) &&
+                       EncoderTuning.For(VideoCodec.Hevc, EncoderPreset.Fastest) == new EncoderTuning(QualityVsSpeed: 0, KeyframeSeconds: 2);
         static string Keys(Recorder r) => string.Join(" ", r.Hotkeys.Select(h => $"{h.Key}:{h.Value.Modifiers}+{h.Value.Vk:X}"));
-        bool ok = nvidia.ReplaySeconds == 300 && nvidia.Folder == folder && Keys(nvidia) == "SaveReplay:1+79" &&
+        bool ok = presets && nvidia.ReplaySeconds == 300 && nvidia.Folder == folder && Keys(nvidia) == "SaveReplay:1+79" &&
                   amd.ReplaySeconds == 60 && amd.Fps == null && amd.Folder == null && Keys(amd) == "SaveReplay:6+53" &&
                   simple.ReplaySeconds == 45 && simple.Fps == 60 && simple.Mbps == 12 && simple.Codec == null && simple.Resolution == Resolution.P1080 && simple.Folder == folder && Keys(simple) == "SaveReplay:0+78 ToggleRecording:2+65" &&
                   advanced.ReplaySeconds == null && advanced.Fps == 144 && advanced.Mbps == 50 && advanced.Codec == VideoCodec.Hevc && advanced.Resolution == null &&
                   Recorder.GameBar(From(new() { ["HistoricalBufferLength"] = 30, ["HistoricalBufferLengthUnit"] = 1 })).ReplaySeconds == 30 &&
                   Recorder.GameBar(From(new() { ["HistoricalBufferLength"] = 512, ["HistoricalBufferLengthUnit"] = 0 })).ReplaySeconds == null;
-        Console.WriteLine($"{(ok ? "" : "FAIL ")}other recorders' settings: {(ok ? "ok" : $"wrong\n{nvidia} {Keys(nvidia)}\n{amd} {Keys(amd)}\n{simple} {Keys(simple)}\n{advanced}")}");
+        Console.WriteLine($"{(ok ? "" : "FAIL ")}other recorders' settings: {(ok ? "ok" : $"wrong\n{nvidia} {Keys(nvidia)}\n{amd} {Keys(amd)}\n{simple} {Keys(simple)}\n{advanced}\npresets: {presets}")}");
         return ok;
     }
 

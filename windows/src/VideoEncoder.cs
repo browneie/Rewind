@@ -31,7 +31,14 @@ sealed record EncoderTuning(int RateControl = 1, double PeakFactor = 1.5, double
 
     // Chosen with --quality-test: smaller files with PSNR, worst-frame PSNR and SSIM all at least as good as
     // Original on both game and desktop footage.
-    public static EncoderTuning For(VideoCodec codec) => codec switch
+    public static EncoderTuning For(VideoCodec codec, EncoderPreset preset = EncoderPreset.Best) => preset switch
+    {
+        EncoderPreset.Best => Best(codec),
+        // Windows documents three steps: 0 to 33, 34 to 66 and 67 to 100. The smaller bitrates below were only measured with the best one.
+        _ => Best(codec) with { QualityVsSpeed = preset == EncoderPreset.Balanced ? 50u : 0u, BitrateFactor = 1 },
+    };
+
+    static EncoderTuning Best(VideoCodec codec) => codec switch
     {
         VideoCodec.Hevc => new(QualityVsSpeed: 100, KeyframeSeconds: 2, BitrateFactor: 0.90),
         // Not measured with --quality-test yet (no AV1 encoder to test on); same settings as HEVC without the trim.
@@ -115,7 +122,7 @@ sealed class VideoEncoder : IDisposable
             throw new RewindException($"Couldn't start the {codec.Short()} encoder at {width}×{height}" +
                                       (lastError != null ? $" ({lastError.Message})" : "") + ".");
         Name ??= "";
-        Log.Info($"encoder: {Name} ({(IsHardware ? "hardware" : "software")}) {width}x{height}@{fps} {codec.Short()} {bitrate / 1_000_000} Mbps");
+        Log.Info($"encoder: {Name} ({(IsHardware ? "hardware" : "software")}) {width}x{height}@{fps} {codec.Short()} {bitrate / 1_000_000} Mbps ({TuningReport})");
 
         mft.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, UIntPtr.Zero);
         mft.ProcessMessage(TMessageType.MessageNotifyStartOfStream, UIntPtr.Zero);

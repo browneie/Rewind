@@ -159,7 +159,8 @@ sealed class CaptureEngine
             var size = CaptureMath.OutputSize(native, sig.Resolution, sig.Codec);
             int bitrate = CaptureMath.Bitrate(size, sig.Fps, sig.Quality, sig.Codec, sig.CustomMbps);
             // A custom bitrate is used exactly as typed, without the size tuning the presets get.
-            var tuning = sig.Quality == Quality.Custom ? EncoderTuning.For(sig.Codec) with { BitrateFactor = 1 } : null;
+            var tuning = EncoderTuning.For(sig.Codec, sig.Preset);
+            if (sig.Quality == Quality.Custom) tuning = tuning with { BitrateFactor = 1 };
             interval = Clock.Second / sig.Fps;
 
             converter = new FrameConverter(gpu, size.W, size.H, sig.Fps);

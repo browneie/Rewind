@@ -307,6 +307,8 @@ sealed class SettingsContent : StackPanel
                 notes.Add(VideoEncoder.HasHardwareEncoder(VideoCodec.Av1)
                     ? "AV1 clips play in browsers, Discord and VLC. Windows' own players need the free AV1 Video Extension, and older phones can't play them."
                     : "This PC's graphics card can't record AV1, so recording won't start. Choose H.264 or HEVC.");
+            if (s.EncoderPreset != EncoderPreset.Best)
+                notes.Add("This encoder preset asks less of the graphics card. Clips can look a little worse at the same bitrate.");
             videoFooter.Text = string.Join("\n\n", notes);
             videoFooter.Visibility = notes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         });
@@ -320,6 +322,7 @@ sealed class SettingsContent : StackPanel
             Row("Quality", Combo(Enum.GetValues<Quality>().Select(q => (q.Label(), q)), s.Quality, v => s.Quality = v)),
             bitrateRow,
             Row("Codec", Combo(codecs.Select(v => (v == VideoCodec.Av1 && !VideoEncoder.HasHardwareEncoder(VideoCodec.Av1) ? "AV1 (not supported by this graphics card)" : v.Label(), v)), s.Codec, v => s.Codec = v)),
+            Row("Encoder preset", Combo(Enum.GetValues<EncoderPreset>().Select(p => (p.Label(), p)), s.EncoderPreset, v => s.EncoderPreset = v)),
             Toggle("Show mouse cursor", s.ShowCursor, v => s.ShowCursor = v),
         }, videoFooter);
         BuildGamesSection();
@@ -1030,7 +1033,7 @@ sealed class SettingsContent : StackPanel
 
         var size = CaptureMath.OutputSize(CaptureMath.NativePixelSize(s.DisplayId), s.Resolution, s.Codec);
         int bitrate = CaptureMath.Bitrate(size, s.Fps, s.Quality, s.Codec, s.CustomMbps);
-        if (s.Quality != Quality.Custom) bitrate = (int)(bitrate * EncoderTuning.For(s.Codec).BitrateFactor);
+        if (s.Quality != Quality.Custom) bitrate = (int)(bitrate * EncoderTuning.For(s.Codec, s.EncoderPreset).BitrateFactor);
         int tracks = (s.SystemAudio ? 1 : 0) + (s.Microphone ? 1 : 0);
         if (tracks > 1 && s.MixMicrophone) tracks = 1;
         double perSecond = (bitrate + tracks * Audio.Bitrate) / 8.0;

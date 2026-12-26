@@ -25,6 +25,9 @@ enum OverlayLayout { Classic, Tiles, Panes, Console, Sidebar, Text }
 enum OverlayAppearance { System, Light, Dark }
 
 /// What Trim saves: the original stream (no re-encode) or a new encode in another codec.
+/// How much work the graphics card puts into each frame. Best is what Rewind always used.
+enum EncoderPreset { Best, Balanced, Fastest }
+
 enum ExportFormat { Original, H264, Hevc, Av1 }
 
 enum Resolution { Native = 0, P2160 = 2160, P1440 = 1440, P1080 = 1080, P720 = 720 }
@@ -40,6 +43,13 @@ static class Labels
         _ => "AV1 (smallest files)",
     };
     public static string Short(this VideoCodec c) => c switch { VideoCodec.H264 => "H.264", VideoCodec.Hevc => "HEVC", _ => "AV1" };
+
+    public static string Label(this EncoderPreset p) => p switch
+    {
+        EncoderPreset.Best => "Best quality",
+        EncoderPreset.Balanced => "Balanced",
+        _ => "Fastest (lightest on the GPU)",
+    };
 
     public static string Label(this Quality q) => q switch
     {
@@ -122,7 +132,8 @@ record struct CaptureSignature(
     bool ShowCursor,
     bool SystemAudio,
     bool Microphone,
-    bool GameCapture = false);
+    bool GameCapture = false,
+    EncoderPreset Preset = EncoderPreset.Best);
 
 static class CaptureMath
 {
@@ -266,6 +277,7 @@ sealed class Settings : INotifyPropertyChanged
         public int Fps { get; set; } = 60;
         public Quality Quality { get; set; } = Quality.High;
         public VideoCodec Codec { get; set; } = VideoCodec.H264;
+        public EncoderPreset EncoderPreset { get; set; }
         public Resolution Resolution { get; set; } = Resolution.Native;
         public bool ShowCursor { get; set; } = true;
         public bool GameCapture { get; set; }
@@ -398,6 +410,7 @@ sealed class Settings : INotifyPropertyChanged
     public int Fps { get => d.Fps; set => Set(d.Fps, Math.Clamp(value, MinFps, MaxFps), v => d.Fps = v); }
     public Quality Quality { get => d.Quality; set => Set(d.Quality, value, v => d.Quality = v); }
     public VideoCodec Codec { get => d.Codec; set => Set(d.Codec, value, v => d.Codec = v); }
+    public EncoderPreset EncoderPreset { get => d.EncoderPreset; set => Set(d.EncoderPreset, value, v => d.EncoderPreset = v); }
     public Resolution Resolution { get => d.Resolution; set => Set(d.Resolution, value, v => d.Resolution = v); }
     public bool ShowCursor { get => d.ShowCursor; set => Set(d.ShowCursor, value, v => d.ShowCursor = v); }
     /// Capture a chosen app through OBS Studio's game capture hook (ObsGameCapture) instead of its window. Off by default.
@@ -563,7 +576,7 @@ sealed class Settings : INotifyPropertyChanged
         DisplayId, CaptureAppId, CaptureAppName,
         AppRunning: CaptureAppId.Length > 0 && AppTarget.IsRunning(CaptureAppId),
         Math.Clamp(Active?.Fps ?? Fps, MinFps, MaxFps), Active?.Quality ?? Quality, CustomMbps, Codec, Active?.Resolution ?? Resolution,
-        ShowCursor, SystemAudio, Microphone, GameCapture);
+        ShowCursor, SystemAudio, Microphone, GameCapture, EncoderPreset);
     GameSettings? Active => d.Games.GetValueOrDefault(ActiveGame);
 }
 
