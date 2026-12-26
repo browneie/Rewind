@@ -303,6 +303,7 @@ sealed class Settings : INotifyPropertyChanged
         public bool SessionRecap { get; set; } = true;
         public bool PhoneAccess { get; set; }
         public string PhoneKey { get; set; } = "";
+        public string? NotesSeen { get; set; }
         public Dictionary<string, GameSettings> Games { get; set; } = new();
     }
 
@@ -327,7 +328,10 @@ sealed class Settings : INotifyPropertyChanged
             }
         }
         catch (Exception e) { Log.Error("loading settings", e); }
-        return new Settings(new Data());
+        var fresh = new Settings(new Data());
+        // Someone new has nothing to catch up on.
+        if (!File.Exists(FilePath) && !Directory.Exists(fresh.OutputDirectory)) fresh.NotesSeen = Updater.CurrentVersion;
+        return fresh;
     }
 
     static Data Sanitize(Data x)
@@ -432,6 +436,8 @@ sealed class Settings : INotifyPropertyChanged
     public bool SessionRecap { get => d.SessionRecap; set => Set(d.SessionRecap, value, v => d.SessionRecap = v); }
     /// Phone access, and the secret in its address.
     public bool PhoneAccess { get => d.PhoneAccess; set => Set(d.PhoneAccess, value, v => d.PhoneAccess = v); }
+    /// The newest version whose changes were shown (WhatsNew). null when Rewind was used before it kept track.
+    public string? NotesSeen { get => d.NotesSeen; set => Set(d.NotesSeen, value, v => d.NotesSeen = v); }
     public string PhoneKey { get => d.PhoneKey; set => Set(d.PhoneKey, value ?? "", v => d.PhoneKey = v); }
     /// Video settings for some games, by AppTarget key.
     public IReadOnlyDictionary<string, GameSettings> Games => d.Games;

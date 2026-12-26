@@ -66,6 +66,11 @@ Known problems and limits. Add to this when you leave something behind, and move
 - **What:** on the Mac it was seen over Minecraft's title screen in a window. A click on the undimmed game should close the overlay; that wasn't tried, nor was a fullscreen game. The Windows one was written on a Mac: it compiles, but nobody has seen it on screen.
 - **Fix:** try both before the next release, and look at the pictures from `--render-ui` for Windows.
 
+### What's new hasn't been seen on a Windows PC
+- **Where:** `WhatsNew.cs`, `ShowWhatsNew` in `Overlay.cs`
+- **What:** it compiles, and picking the lines was tested on a Mac. Nobody has seen it on screen.
+- **Fix:** look at `whats-new.png` from `--render-ui`, then open the overlay after an update.
+
 ### The new installer hasn't been built or run (Windows)
 - **Where:** `windows/installer/Rewind.iss`, `Assets/Setup.png`
 - **What:** it was written on a Mac, where Inno Setup doesn't run, and checked only against Inno Setup's documentation and source.

@@ -16,6 +16,8 @@ final class OverlayState: ObservableObject {
     @Published var settings: SettingsPage?
     /// The session recap showing on top of the layout.
     @Published var recap: Recap?
+    /// What changed in an update, showing on top of the layout.
+    @Published var whatsNew: [ReleaseNotes] = []
     /// A hotkey field is listening, so the overlay leaves keys (Esc) alone.
     var capturingKeys = false
     static let slide = Animation.easeInOut(duration: 0.3)
@@ -44,6 +46,11 @@ final class OverlayController {
         ClipLibrary.shared.refresh()
         defer { Controller.shared.updateInputs() }
         guard panel == nil else { return }
+        // Only when it was opened for itself: not over a clip, Settings or a recap that was asked for.
+        if url == nil, OverlayState.shared.settings == nil, OverlayState.shared.recap == nil {
+            OverlayState.shared.whatsNew = WhatsNew.pending()
+            Settings.shared.notesSeen = Updater.shared.currentVersion
+        }
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main!
         let p = OverlayPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
                              backing: .buffered, defer: false)
@@ -75,6 +82,10 @@ final class OverlayController {
             if state.capturingKeys { return e }
             if state.recap != nil {
                 if e.keyCode == 53 { state.recap = nil }
+                return nil
+            }
+            if !state.whatsNew.isEmpty {
+                if e.keyCode == 53 { state.whatsNew = [] } // Esc
                 return nil
             }
             if state.settings != nil {
@@ -115,6 +126,7 @@ final class OverlayController {
         guard let p = panel else { return }
         panel = nil
         OverlayState.shared.recap = nil
+        OverlayState.shared.whatsNew = []
         Controller.shared.updateInputs()
         if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
         if let o = switchObserver { NSWorkspace.shared.notificationCenter.removeObserver(o); switchObserver = nil }
@@ -161,6 +173,9 @@ struct OverlayView: View {
             if let recap = state.recap {
                 Color.black.opacity(0.6).ignoresSafeArea().onTapGesture { state.recap = nil }
                 RecapView(recap: recap) { state.recap = nil }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !state.whatsNew.isEmpty {
+                Color.black.opacity(0.6).ignoresSafeArea().onTapGesture { state.whatsNew = [] }
+                WhatsNewView(notes: state.whatsNew) { state.whatsNew = [] }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .environment(\.colorScheme, .dark)

@@ -22,6 +22,7 @@ static class SelfTest
         ok &= TestGif();
         ok &= TestHdr();
         ok &= TestBackdrop();
+        ok &= TestWhatsNew();
         ok &= TestBackup(dir);
         Console.WriteLine(ok ? "basic selftest passed" : "basic selftest FAILED");
         return ok ? 0 : 1;
@@ -666,6 +667,19 @@ static class SelfTest
         int step = Enumerable.Range(1, w - 1).Max(x => row[x] - row[x - 1]);
         bool ok = plain.All(b => b == 200) && row[0] == 0 && row[^1] == 240 && step < 40 && row.Zip(row.Skip(1)).All(p => p.First <= p.Second);
         Console.WriteLine($"{(ok ? "" : "FAIL ")}backdrop: plain {plain.Min()}–{plain.Max()} (200), edge {row[0]} to {row[^1]} in steps of at most {step}");
+        return ok;
+    }
+
+    /// What's new after an update: every version since the last one, without the other system's lines or what isn't out yet.
+    static bool TestWhatsNew()
+    {
+        const string log = "# Changelog\n\n## Unreleased\n\n- soon\n\n## 2.10.0 (2026-02-02)\r\n\r\n- **Both**\r\n- Windows: a log\r\n- Mac: a fix\n\n" +
+                           "## 2.9.0 (2026-01-02)\n\n- Mac: only there\n\n## 2.8.0 (2026-01-01)\n\n- Older\n";
+        string Shown(string? seen, string current) => string.Join("; ", WhatsNew.Notes(log, seen, current, skip: "Mac: ", strip: "Windows: ")
+            .Select(n => n.Version + ": " + string.Join(", ", n.Lines)));
+        var got = new[] { Shown("2.7.0", "2.10.0"), Shown(null, "2.10.0"), Shown("2.10.0", "2.10.0"), Shown("2.8.0", "2.9.0"), Shown("2.11.0", "2.10.0") };
+        bool ok = got.SequenceEqual(new[] { "2.10.0: **Both**, A log; 2.8.0: Older", "2.10.0: **Both**, A log", "", "", "" }) && WhatsNew.Pending("0").Count > 0;
+        Console.WriteLine($"{(ok ? "" : "FAIL ")}what's new: {string.Join(" | ", got)}");
         return ok;
     }
 

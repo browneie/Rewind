@@ -56,6 +56,7 @@ static class DevTools
 
                 var toast = Toast.BuildCard("Replay saved", "2:00 · Replay 2026-11-13 at 21.04.11.mp4", Sym.Check, Theme.Replay, clickable: true);
                 Save(OnBackground(toast, 560, 140), Path.Combine(dir, "notification.png"));
+                Save(OnBackground(new WhatsNewView(WhatsNew.Pending("2.5.0"), 640, () => { }), 640, 640), Path.Combine(dir, "whats-new.png"));
                 Settings.Shared.OverlayLayout = OverlayLayout.Classic;
                 var classic = new StackPanel();
                 classic.Children.Add(Toast.BuildCard("Replay saved", "2:00 · Replay 2026-11-13 at 21.04.11.mp4", Sym.Check, Theme.Replay, clickable: true));

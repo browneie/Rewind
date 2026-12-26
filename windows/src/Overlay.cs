@@ -21,7 +21,7 @@ static class OverlayController
     public static void Show() => Show(null);
 
     /// Shows the overlay; with a path, selects that clip in the overlay's player and plays it.
-    public static void Show(string? previewPath) => Open(w => { if (previewPath != null) w.ShowClip(previewPath); });
+    public static void Show(string? previewPath) => Open(w => { if (previewPath != null) w.ShowClip(previewPath); else w.ShowWhatsNew(); });
 
     /// Shows the overlay with Settings open (the tray menu's Settings… and hotkey warnings come here).
     public static void ShowSettings(SettingsPage page = SettingsPage.Video) => Open(w => w.OpenSettings(page));
@@ -188,24 +188,39 @@ sealed class OverlayWindow : Window
         Refresh();
     }
 
-    Grid? recapHost;
+    /// The recap, or what's new, on top of the layout.
+    Grid? popup;
 
     public void ShowRecap(Recap recap)
     {
-        CloseRecap();
-        var shade = new Border { Background = Theme.Brush(Colors.Black, 0.6) };
-        shade.MouseLeftButtonDown += (_, e) => { e.Handled = true; CloseRecap(); };
-        recapHost = new Grid();
-        recapHost.Children.Add(shade);
-        recapHost.Children.Add(new RecapView(recap, screen.Height * 0.8, CloseRecap, clip => { CloseRecap(); ShowClip(clip.FilePath); }));
-        root.Children.Insert(root.Children.IndexOf(layoutHost) + 1, recapHost);
+        ShowPopup(new RecapView(recap, screen.Height * 0.8, ClosePopup, clip => { ClosePopup(); ShowClip(clip.FilePath); }));
         foreach (var clip in recap.Clips) ClipLibrary.LoadSoon(clip);
     }
 
-    void CloseRecap()
+    /// The first time the overlay opens after an update.
+    public void ShowWhatsNew()
     {
-        if (recapHost != null) root.Children.Remove(recapHost);
-        recapHost = null;
+        if (popup != null || settingsPage != null) return;
+        var notes = WhatsNew.Pending(s.NotesSeen);
+        s.NotesSeen = Updater.CurrentVersion;
+        if (notes.Count > 0) ShowPopup(new WhatsNewView(notes, screen.Height * 0.8, ClosePopup));
+    }
+
+    void ShowPopup(UIElement view)
+    {
+        ClosePopup();
+        var shade = new Border { Background = Theme.Brush(Colors.Black, 0.6) };
+        shade.MouseLeftButtonDown += (_, e) => { e.Handled = true; ClosePopup(); };
+        popup = new Grid();
+        popup.Children.Add(shade);
+        popup.Children.Add(view);
+        root.Children.Insert(root.Children.IndexOf(layoutHost) + 1, popup);
+    }
+
+    void ClosePopup()
+    {
+        if (popup != null) root.Children.Remove(popup);
+        popup = null;
     }
 
     /// Invisible and click-through while a clip is being dragged out.
@@ -318,7 +333,7 @@ sealed class OverlayWindow : Window
             if (e.OriginalSource is DependencyObject o && FindParent<ComboBox>(o) is { IsDropDownOpen: true }) return;
             if (e.OriginalSource is ComboBoxItem) return;
             e.Handled = true;
-            if (recapHost != null) { CloseRecap(); return; }
+            if (popup != null) { ClosePopup(); return; }
             // Text goes back to its menu first.
             if (layout == OverlayLayout.Text && (textClip != null || allClips || settingsPage != null) && pane is not { IsSaving: true })
             {
@@ -329,7 +344,7 @@ sealed class OverlayWindow : Window
             close();
             return;
         }
-        if (recapHost != null || settingsPage != null || pane == null || Keyboard.Modifiers != ModifierKeys.None) return;
+        if (popup != null || settingsPage != null || pane == null || Keyboard.Modifiers != ModifierKeys.None) return;
         if (pane.IsTrimming)
         {
             if (e.Key == Key.Enter) { e.Handled = true; pane.ConfirmTrim(); }

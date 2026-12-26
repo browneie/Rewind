@@ -32,5 +32,7 @@ for place in "${PLACES[@]}"; do
       open(my $out, ">:raw", $f) or die "$f: $!\n"; print $out $s; close $out or die "$f: $!\n";
     ' "$file"; then :; else BAD=1; fi
 done
+# The apps show their version's part of the changelog after an update.
+grep -q "^## ${VERSION//./\\.} (" CHANGELOG.md || { echo "CHANGELOG.md: no \"## $VERSION (date)\"" >&2; [ -z "$CHECK" ] || BAD=1; }
 [ "$BAD" = 0 ] || exit 1
 echo "version $VERSION in ${#PLACES[@]} files"

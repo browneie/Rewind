@@ -40,7 +40,7 @@ File names are the same in both apps unless shown.
 | | `MP3Encoder`, `MP3Tables` | the MP3 encoder, the same in both |
 | Sharing | `Share`, `DragOut`, `PhoneServer` | copying at a size limit, dragging out, the phone page |
 | Keys on clips | `InputLog` | noting keys while a game is in front, drawing them |
-| Overlay | `Overlay`, `Toast`, `Theme`, `ColorWheel`, `SessionRecap`; Mac: `Layouts.swift`; Windows: `Backdrop` | the overlay, its five layouts, notices |
+| Overlay | `Overlay`, `Toast`, `Theme`, `ColorWheel`, `SessionRecap`, `WhatsNew`; Mac: `Layouts.swift`; Windows: `Backdrop` | the overlay, its five layouts, notices |
 | Upkeep | `Updater`, `Uninstaller`, `Log`, `Hotkeys` | |
 | Tests | `SelfTest`; Windows: `Bench.cs`, `QualityTest.cs`, `DevTools.cs` | |
 
@@ -107,6 +107,7 @@ These must stay the same in both apps. The phone page, your existing clips and y
 | Sound | 48 kHz AAC; up to 8 app tracks |
 | Release files | `Rewind-<version>-macOS.dmg`, `Rewind-<version>-Windows-<x64 or arm64>-Setup.exe`. The updaters look for exactly these |
 | Phone page | `Resources/phone.html`, served by both |
+| What's new | `CHANGELOG.md` is inside both apps. A release needs its `## <version> (<date>)` heading before it's built, and one line per change; lines starting `Mac: ` or `Windows: ` show only there |
 
 Known differences:
 

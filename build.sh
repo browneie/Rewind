@@ -12,6 +12,7 @@ cp .build/release/Rewind "$APP/Contents/MacOS/Rewind"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp Resources/phone.html "$APP/Contents/Resources/phone.html"
+cp CHANGELOG.md "$APP/Contents/Resources/CHANGELOG.md"
 
 # A stable signing identity keeps the Screen Recording permission across rebuilds: the "Rewind Release"
 # certificate if it's in the keychain (same as releases), else an Apple Development one.

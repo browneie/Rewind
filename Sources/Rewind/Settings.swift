@@ -248,6 +248,7 @@ final class Settings: ObservableObject {
         static let backup = "backupFavorites", backupFolder = "backupFolder"
         static let longReplay = "longReplay", longReplayGB = "longReplayGB", longReplayAll = "longReplayEverything", fullscreenGames = "fullscreenAppsAreGames"
         static let inputs = "recordInputs", recap = "sessionRecap", phone = "phoneAccess", phoneKey = "phoneKey", games = "gameSettings"
+        static let notesSeen = "whatsNewSeen"
     }
 
     @Published var displayID: UInt32 { didSet { d.set(Int(displayID), forKey: K.display) } }
@@ -309,6 +310,8 @@ final class Settings: ObservableObject {
     @Published var phoneKey: String { didSet { d.set(phoneKey, forKey: K.phoneKey) } }
     /// Video settings for some games, by AppTarget key.
     @Published var gameSettings: [String: GameSettings] { didSet { d.set(try? JSONEncoder().encode(gameSettings), forKey: K.games) } }
+    /// The newest version whose changes were shown (WhatsNew). nil when Rewind was used before it kept track.
+    var notesSeen: String? { didSet { d.set(notesSeen, forKey: K.notesSeen) } }
     /// The last of those games to come to the front, until it quits. Not saved.
     @Published var activeGame = ""
 
@@ -372,6 +375,12 @@ final class Settings: ObservableObject {
             hotkeys = hk
         } else {
             hotkeys = [:]
+        }
+        notesSeen = d.string(forKey: K.notesSeen)
+        // Someone new has nothing to catch up on.
+        if notesSeen == nil, d.object(forKey: K.output) == nil, !FileManager.default.fileExists(atPath: outputDirectory.path) {
+            notesSeen = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            d.set(notesSeen, forKey: K.notesSeen) // didSet doesn't run in init
         }
     }
 

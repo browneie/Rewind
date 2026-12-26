@@ -22,6 +22,7 @@ strip -S -x "$APP/Contents/MacOS/Rewind" # drop debug symbols, which also hold b
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp Resources/phone.html "$APP/Contents/Resources/phone.html"
+cp CHANGELOG.md "$APP/Contents/Resources/CHANGELOG.md"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 codesign --force --sign "$IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"

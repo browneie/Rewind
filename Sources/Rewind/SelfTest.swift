@@ -126,6 +126,7 @@ enum SelfTest {
         if !testShrink(recURL) { failed = true }
         if !testCleanup(dir: dir) { failed = true }
         if !testLog(dir: dir) { failed = true }
+        if !testWhatsNew() { failed = true }
         if !testSoundTiming(dir: dir) { failed = true }
         for codec in [VideoCodec.h264, .hevc] where !testLongReplay(dir: dir, codec: codec) { failed = true }
         if !testGames(dir: dir) { failed = true }
@@ -709,6 +710,20 @@ enum SelfTest {
         print("log: \(now.split(separator: "\n").last ?? "")")
         let ok = now.hasSuffix(" [info] line 5\n") && now.split(separator: "\n").count == 2 && before.split(separator: "\n").count == 3
         if !ok { print("FAIL log") }
+        return ok
+    }
+
+    /// What's new after an update: every version since the last one, without the other system's lines or what isn't out yet.
+    private static func testWhatsNew() -> Bool {
+        let log = "# Changelog\n\n## Unreleased\n\n- soon\n\n## 2.10.0 (2026-02-02)\r\n\r\n- **Both**\r\n- Mac: a log\r\n- Windows: a fix\n\n"
+            + "## 2.9.0 (2026-01-02)\n\n- Windows: only there\n\n## 2.8.0 (2026-01-01)\n\n- Older\n"
+        func shown(_ seen: String?, _ current: String) -> String {
+            WhatsNew.notes(in: log, after: seen, upTo: current, skip: "Windows: ", strip: "Mac: ")
+                .map { "\($0.version): " + $0.lines.joined(separator: ", ") }.joined(separator: "; ")
+        }
+        let got = [shown("2.7.0", "2.10.0"), shown(nil, "2.10.0"), shown("2.10.0", "2.10.0"), shown("2.8.0", "2.9.0"), shown("2.11.0", "2.10.0")]
+        let ok = got == ["2.10.0: **Both**, A log; 2.8.0: Older", "2.10.0: **Both**, A log", "", "", ""]
+        print("\(ok ? "" : "FAIL ")what's new: \(got)")
         return ok
     }
 
