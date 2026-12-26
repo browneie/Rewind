@@ -290,7 +290,7 @@ enum SelfTest {
         func listed(_ id: String, _ url: String) -> String {
             #"{"id":"\#(id)","name":"N","version":"1.0.0","author":"a","description":"d","place":"trim","formats":["h264"],"mac":{"url":"\#(url)","sha256":"","size":1}}"#
         }
-        let good = "https://github.com/browneie/rewind-addons/releases/download/"
+        let good = "https://raw.githubusercontent.com/browneie/rewind-addons/main/downloads/"
         let list = "{\"blur\":{},\"addons\":[" + [listed("fine", good + "a.zip"), listed("../up", good + "a.zip"), listed("away", "https://example.com/a.zip"), listed("dots", good + "../../../x/a.zip")].joined(separator: ",") + "]}"
         check((try? AddonProgram.listed(in: Data(list.utf8)))?.map(\.id) == ["fine"], "the list")
         try? fm.removeItem(at: dest)

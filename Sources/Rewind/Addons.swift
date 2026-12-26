@@ -36,7 +36,7 @@ struct Addon: Codable, Identifiable, Equatable {
 enum AddonProgram {
     /// Where one is installed. The uninstaller removes this.
     static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Rewind/addons")
-    private static let releases = "https://github.com/browneie/rewind-addons/releases/download/"
+    private static let downloads = "https://raw.githubusercontent.com/browneie/rewind-addons/main/downloads/"
 
     static func installed(in folder: URL = folder) -> [Addon] {
         ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).compactMap { dir in
@@ -49,7 +49,7 @@ enum AddonProgram {
     static func listed(in data: Data) throws -> [Addon] {
         struct List: Decodable { let addons: [Addon]? }
         return (try JSONDecoder().decode(List.self, from: data).addons ?? []).filter {
-            $0.isValid && $0.mac.map { $0.url.absoluteString.hasPrefix(releases) && !$0.url.path.contains("..") } == true
+            $0.isValid && $0.mac.map { $0.url.absoluteString.hasPrefix(downloads) && !$0.url.path.contains("..") } == true
         }
     }
 

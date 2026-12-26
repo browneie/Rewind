@@ -50,7 +50,7 @@ sealed record Addon(string Id, string Name, string Version, string Author, strin
 static class AddonProgram
 {
     public static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Rewind", "addons");
-    const string Releases = "https://github.com/browneie/rewind-addons/releases/download/";
+    const string Downloads = "https://raw.githubusercontent.com/browneie/rewind-addons/main/downloads/";
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public static List<Addon> Installed(string? folder = null)
@@ -70,7 +70,7 @@ static class AddonProgram
     sealed record AddonList(Addon[]? Addons);
     /// The ones in the online list that work on Windows.
     public static List<Addon> Listed(string json) => (JsonSerializer.Deserialize<AddonList>(json, Json)?.Addons ?? Array.Empty<Addon>())
-        .Where(a => a is { IsValid: true, Windows: { Url: { } url, Sha256: not null } } && url.StartsWith(Releases, StringComparison.Ordinal) && !url.Contains("..")).ToList();
+        .Where(a => a is { IsValid: true, Windows: { Url: { } url, Sha256: not null } } && url.StartsWith(Downloads, StringComparison.Ordinal) && !url.Contains("..")).ToList();
 
     public static async Task Install(Addon a, string? folder = null)
     {

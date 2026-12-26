@@ -7,7 +7,7 @@ Entries marked (inferred) give the likeliest reason from the code and history. N
 ## 2026-12: Add-ons are separate programs, in their own repository
 Save as MP3, Save as GIF and the converter's formats moved to `browneie/rewind-addons`, and only show up once installed. Each is a small program that Rewind starts for one clip, so a broken one can't stop a recording, and anyone can write one without knowing Rewind's code. Rewind reads the clip for them, so most need no video code. On Windows a .NET add-on runs inside a second copy of Rewind.exe, which has .NET in it; its own copy would be 70 MB each.
 
-Others can add theirs with a pull request, and it may be any program. They aren't sandboxed: the owner chose that, and reads all of the code before merging. GitHub builds the downloads from the merged code, and Rewind only takes files from that repository's releases whose SHA-256 is on the list.
+Others can add theirs with a pull request, and it may be any program. They aren't sandboxed: the owner chose that, and reads all of the code before merging. GitHub builds the downloads from the merged code, and Rewind only takes files from that repository's `downloads` folder whose SHA-256 is on the list.
 
 Some add-ons have no program of their own. The converter's switches on formats in Rewind's converter, which Share, Free up space, blur and keys on clips need anyway. Keys and clicks, phone access, session recap and OBS game capture work inside the recorder or the overlay, so their code stays in Rewind; installing the add-on makes them appear and turns them on, and without it they're off.
 

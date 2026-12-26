@@ -619,7 +619,7 @@ static class SelfTest
     /// (The Mac app's testAddons has the same examples.)
     static bool TestAddons(string dir)
     {
-        const string good = "https://github.com/browneie/rewind-addons/releases/download/";
+        const string good = "https://raw.githubusercontent.com/browneie/rewind-addons/main/downloads/";
         static string One(string id, string url) => $"{{\"id\":\"{id}\",\"name\":\"N\",\"version\":\"1.0.0\",\"author\":\"a\",\"description\":\"d\",\"place\":\"trim\",\"formats\":[\"h264\"],\"windows\":{{\"url\":\"{url}\",\"sha256\":\"\",\"size\":1}}}}";
         var listed = AddonProgram.Listed("{\"blur\":{},\"addons\":[" + string.Join(",", One("fine", good + "a.zip"), One("../up", good + "a.zip"), One("away", "https://example.com/a.zip"), One("dots", good + "../../../x/a.zip")) + "]}");
         var folder = Path.Combine(dir, "selftest-addons");
