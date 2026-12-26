@@ -134,6 +134,7 @@ enum SelfTest {
         if !testMarks(dir: dir) { failed = true }
         if !testSessionNote() { failed = true }
         if !testBlurRules() { failed = true }
+        if !testStopping(recURL, dir: dir) { failed = true }
         if !testBackup(dir: dir) { failed = true }
         if !testRename(dir: dir) { failed = true }
         if !testAddons(recURL, dir: dir) { failed = true }
@@ -833,6 +834,37 @@ enum SelfTest {
         ([.left, .right], " 0x0 mouse"),
         ([.space], "space:0,0,2 2x1"),
     ]
+
+    /// Stopping a blur ends a program that ignores being asked, with what it started, and a stopped conversion leaves no file.
+    private static func testStopping(_ source: URL, dir: URL) -> Bool {
+        let done = DispatchSemaphore(value: 0), dest = dir.appendingPathComponent("selftest-stopped.mp4"), pidFile = dir.appendingPathComponent("selftest-child")
+        try? FileManager.default.removeItem(at: pidFile)
+        nonisolated(unsafe) var ended = false, converted = true
+        let start = Date()
+        let blur = Task.detached {
+            do { try await F0eBlur.run(URL(fileURLWithPath: "/bin/sh"), ["-c", "trap '' TERM; sleep 20 & echo $! > '\(pidFile.path)'; wait"], home: dir) } catch { ended = error is CancellationError }
+            done.signal()
+        }
+        while !FileManager.default.fileExists(atPath: pidFile.path), Date().timeIntervalSince(start) < 5 { usleep(20_000) }
+        usleep(100_000)
+        blur.cancel()
+        done.wait()
+        let convert = Task.detached {
+            do {
+                try await ClipConverter.convert(source, range: CMTimeRange(start: .zero, duration: CMTime(value: 3, timescale: 1)), format: .h264, quality: 50, to: dest) { _ in }
+            } catch { converted = !(error is CancellationError) }
+            done.signal()
+        }
+        usleep(30_000)
+        convert.cancel()
+        done.wait()
+        let child = (try? String(contentsOf: pidFile, encoding: .utf8)).flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+        usleep(200_000)
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?.filter { $0.hasPrefix(".converting") || $0 == dest.lastPathComponent } ?? ["?"]
+        let ok = ended && !converted && child > 0 && kill(child, 0) != 0 && Date().timeIntervalSince(start) < 10 && left.isEmpty
+        print("\(ok ? "" : "FAIL ")stopping a blur: \(ok ? "ok" : "ended \(ended), converted \(converted), helper \(child), left \(left)")")
+        return ok
+    }
 
     /// f0e blur's settings, frame rates and progress. (The Windows self-test has the same examples.)
     private static func testBlurRules() -> Bool {

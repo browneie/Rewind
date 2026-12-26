@@ -98,8 +98,9 @@ enum F0eBlur {
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var running: Process?
-    /// Rewind is quitting.
-    static func stop() { lock.withLock { running?.terminate() } }
+    /// The user stopped it, or Rewind is quitting. blur ignores being asked to end, and has helpers of its own: they're one
+    /// process group, which `Process` names after the first.
+    static func stop() { lock.withLock { if let running { kill(-running.processIdentifier, SIGKILL) } } }
 
     /// Blurs `range` of a clip and calls `use` with a silent video of it that starts at 0. When the preset changes the speed, it
     /// also gets the sounds of `heard` at that speed.
@@ -157,7 +158,8 @@ enum F0eBlur {
     }
 
     /// `home`: blur keeps its own files there instead of in the user's blur settings.
-    private static func run(_ tool: URL, _ args: [String], home: URL, progress: (@MainActor (Double) -> Void)? = nil) async throws {
+    static func run(_ tool: URL, _ args: [String], home: URL, progress: (@MainActor (Double) -> Void)? = nil) async throws {
+        try Task.checkCancellation()
         let p = Process(), pipe = Pipe()
         p.executableURL = tool
         p.arguments = args
@@ -169,18 +171,21 @@ enum F0eBlur {
         p.terminationHandler = { _ in ended.signal() }
         try lock.withLock { try p.run(); running = p }
         defer { lock.withLock { running = nil } }
-        let said: String = await withCheckedContinuation { done in
-            DispatchQueue(label: "rewind.blur").async {
-                var last = ""
-                while case let d = pipe.fileHandleForReading.availableData, !d.isEmpty {
-                    let text = String(decoding: d, as: UTF8.self)
-                    last = String((last + text).suffix(600))
-                    if let progress, let f = fraction(text) { Task { @MainActor in progress(f) } }
+        let said: String = await withTaskCancellationHandler {
+            await withCheckedContinuation { done in
+                DispatchQueue(label: "rewind.blur").async {
+                    var last = ""
+                    while case let d = pipe.fileHandleForReading.availableData, !d.isEmpty {
+                        let text = String(decoding: d, as: UTF8.self)
+                        last = String((last + text).suffix(600))
+                        if let progress, let f = fraction(text) { Task { @MainActor in progress(f) } }
+                    }
+                    ended.wait()
+                    done.resume(returning: last)
                 }
-                ended.wait()
-                done.resume(returning: last)
             }
-        }
+        } onCancel: { stop() }
+        try Task.checkCancellation()
         guard p.terminationStatus == 0 else {
             Log.info("\(tool.lastPathComponent) ended with \(p.terminationStatus): \(said)")
             throw RewindError("blur couldn't do this clip. Rewind's log says why.")

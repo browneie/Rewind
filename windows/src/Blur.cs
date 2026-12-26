@@ -116,7 +116,7 @@ static class F0eBlur
 
     /// Blurs `start` to `end` of a clip and gives `use` a silent video of it that starts at 0. When the preset
     /// changes the speed, it also gets the clip's sounds at that speed.
-    public static T Render<T>(string source, double start, double end, BlurPreset preset, Action<double> progress, Func<string, string?, T> use)
+    public static T Render<T>(string source, double start, double end, BlurPreset preset, Action<double> progress, Func<string, string?, T> use, CancellationToken stop = default)
     {
         var dir = Folder() ?? throw new RewindException("f0e blur isn't installed. Get it in Settings, Add-ons.");
         var clip = Mp4Reader.Open(source);
@@ -134,11 +134,11 @@ static class F0eBlur
             Run(Ffmpeg(dir), cut.Concat(new[] { "-map", "0:v:0", "-vf", $"fps={fps}:start_time=0" + (paced ? $",setpts=N/({rate}*TB)" : "") })
                                 .Concat(paced ? new[] { "-r", rate } : Array.Empty<string>())
                                 // The last frame may have stayed on screen past the end.
-                                .Concat(new[] { "-t", N((end - start) / preset.Speed), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", part }).ToArray());
+                                .Concat(new[] { "-t", N((end - start) / preset.Speed), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", part }).ToArray(), stop: stop);
             string? sound = paced && clip.AudioTracks.Any() ? Path.Combine(work, "sound.mp4") : null;
-            if (sound != null) Run(Ffmpeg(dir), cut.Concat(new[] { "-map", "0:a", "-af", preset.SoundFilter(), "-c:a", "aac", "-b:a", "256k", sound }).ToArray());
+            if (sound != null) Run(Ffmpeg(dir), cut.Concat(new[] { "-map", "0:a", "-af", preset.SoundFilter(), "-c:a", "aac", "-b:a", "256k", sound }).ToArray(), stop: stop);
             File.WriteAllText(config, preset.Config(fps));
-            Run(Path.Combine(dir, "blur-cli.exe"), new[] { "-i", part, "-o", blurred, "-c", config }, progress);
+            Run(Path.Combine(dir, "blur-cli.exe"), new[] { "-i", part, "-o", blurred, "-c", config }, progress, stop);
             if (!File.Exists(blurred)) throw new RewindException("blur couldn't do this clip. Try a shorter part.");
             return use(blurred, sound);
         }
@@ -146,15 +146,17 @@ static class F0eBlur
     }
 
     static Process? running;
-    /// Rewind is quitting.
+    /// The user stopped it, or Rewind is quitting.
     public static void Stop() { try { running?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } }
 
-    static void Run(string tool, string[] args, Action<double>? progress = null)
+    internal static void Run(string tool, string[] args, Action<double>? progress = null, CancellationToken stop = default)
     {
+        stop.ThrowIfCancellationRequested();
         var info = new ProcessStartInfo(tool) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
         foreach (var a in args) info.ArgumentList.Add(a);
         using var p = Process.Start(info)!;
         running = p;
+        using var stopping = stop.Register(Stop);
         try
         {
             var said = new StringBuilder();
@@ -172,6 +174,7 @@ static class F0eBlur
             Read(p.StandardOutput);
             errors.Wait();
             p.WaitForExit();
+            stop.ThrowIfCancellationRequested();
             if (p.ExitCode == 0) return;
             Log.Info($"{Path.GetFileName(tool)} ended with {p.ExitCode}: {said}");
             throw new RewindException("blur couldn't do this clip. Rewind's log says why.");
@@ -181,7 +184,13 @@ static class F0eBlur
 
     static void Remove(string work)
     {
-        try { Directory.Delete(work, recursive: true); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Error("removing blur's temporary files", e); }
+        // After stopping blur, its helpers can hold on to their files for a moment.
+        for (int tries = 0; ; tries++)
+            try { Directory.Delete(work, recursive: true); return; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (tries == 10) { Log.Error("removing blur's temporary files", e); return; }
+                Thread.Sleep(200);
+            }
     }
 }

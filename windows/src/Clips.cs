@@ -789,8 +789,8 @@ sealed class ClipPane : StackPanel
         {
             if (item.IsVideo)
             {
-                var trim = new Chip(view.IsSaving ? "Saving…" : "Trim", Sym.Scissors, view.BeginTrim);
-                if (view.IsTrimming || view.IsSaving) { trim.IsEnabled = false; trim.Opacity = 0.5; }
+                var trim = new Chip(view.IsWaiting ? "Saving…" : "Trim", Sym.Scissors, view.BeginTrim);
+                if (view.IsTrimming || view.IsWaiting) { trim.IsEnabled = false; trim.Opacity = 0.5; }
                 actions.Children.Add(trim);
             }
             actions.Children.Add(new Chip(ClipSharer.IsBusy(item.FilePath) ? $"{(int)(ClipSharer.Progress * 100)}%" : null, Sym.Copy,
@@ -905,8 +905,8 @@ sealed class ClipPane : StackPanel
         var list = new List<FrameworkElement>();
         if (item.IsVideo && view != null)
         {
-            var trim = new TextLink(view.IsSaving ? "Saving…" : "Trim", brush, 13, view.BeginTrim, underline);
-            trim.IsEnabled = !IsBusy;
+            var trim = new TextLink(view.IsWaiting ? "Saving…" : "Trim", brush, 13, view.BeginTrim, underline);
+            trim.IsEnabled = !view.IsTrimming && !view.IsWaiting;
             list.Add(trim);
         }
         list.Add(new TextLink(ClipSharer.ButtonTitle(item.FilePath), brush, 13, () => ClipSharer.Copy(item.FilePath), underline,
@@ -968,8 +968,8 @@ sealed class ClipPane : StackPanel
             }
             if (item.IsVideo)
             {
-                var trim = Square(view.IsSaving ? "Saving…" : null, Sym.Scissors, view.BeginTrim, "Trim");
-                if (IsBusy) { trim.IsEnabled = false; trim.Opacity = 0.5; }
+                var trim = Square(view.IsWaiting ? "Saving…" : null, Sym.Scissors, view.BeginTrim, "Trim");
+                if (view.IsTrimming || view.IsWaiting) { trim.IsEnabled = false; trim.Opacity = 0.5; }
                 right.Children.Add(trim);
             }
             right.Children.Add(Square(ClipSharer.IsBusy(item.FilePath) ? $"{(int)(ClipSharer.Progress * 100)}%" : null, Sym.Copy,
@@ -1373,6 +1373,33 @@ sealed class ClipView : StackPanel
     readonly double mediaW, mediaH, fps = 60, leadIn;
     ClipPlayer? player;
     SoundPreview? preview;
+
+    /// Blurring or converting a clip. It goes on when the overlay closes, so any video that's open shows it, with a button to stop it.
+    sealed class Job(string doing)
+    {
+        public readonly string Doing = doing;
+        public readonly CancellationTokenSource Stop = new();
+        public double Done;
+    }
+    static Job? job;
+    static event Action? JobChanged;
+    bool showsJob;
+    /// One clip is saved at a time.
+    public bool IsWaiting => IsSaving || job != null;
+
+    void ShowJob()
+    {
+        if (job is { } now)
+        {
+            saveAs!.ShowProgress(now.Doing, now.Done, now.Stop.Cancel);
+            saveAs.Visibility = Visibility.Visible;
+        }
+        else if (showsJob) saveAs!.Visibility = Visibility.Collapsed;
+        if (showsJob == (job != null)) return;
+        showsJob = job != null;
+        changed();
+    }
+
     InputTrack? inputs;
     bool playing, stopped;
 
@@ -1455,7 +1482,7 @@ sealed class ClipView : StackPanel
         Children.Add(saveAs);
 
         ticker.Tick += (_, _) => UpdateClock();
-        Loaded += (_, _) => StartPlayer();
+        Loaded += (_, _) => { if (!stopped) { JobChanged -= ShowJob; JobChanged += ShowJob; ShowJob(); } StartPlayer(); };
         Unloaded += (_, _) => Stop();
     }
 
@@ -1578,6 +1605,7 @@ sealed class ClipView : StackPanel
     public void Stop()
     {
         stopped = true;
+        JobChanged -= ShowJob;
         ticker.Stop();
         CompositionTarget.Rendering -= OnRendering;
         preview?.Dispose();
@@ -1590,7 +1618,7 @@ sealed class ClipView : StackPanel
 
     public void BeginTrim()
     {
-        if (player == null || timeline == null || IsSaving || IsTrimming || timeline.Duration <= 0) return;
+        if (player == null || timeline == null || IsWaiting || IsTrimming || timeline.Duration <= 0) return;
         Pause();
         IsTrimming = true;
         timeline.BeginTrim();
@@ -1642,10 +1670,16 @@ sealed class ClipView : StackPanel
         var source = Item.FilePath;
         long before = 0;
         try { before = new FileInfo(source).Length; } catch { }
-        if (addon != null || format != ExportFormat.Original || keys != null || blur != null)
+        Job? mine = null;
+        if (addon != null)
         {
             saveAs!.ShowProgress(doing, 0);
             saveAs.Visibility = Visibility.Visible;
+        }
+        else if (format != ExportFormat.Original || keys != null || blur != null)
+        {
+            job = mine = new Job(doing);
+            JobChanged?.Invoke();
         }
         changed();
         try
@@ -1684,7 +1718,7 @@ sealed class ClipView : StackPanel
                     : ClipTrimmer.OutputPath(source, (whole ? "" : "trimmed, ") + (original ? "" : format.Label() + ", ") + added);
                 var ui = Dispatcher;
                 await ClipConverter.ConvertAsync(source, start, end, format, quality, dest,
-                    pr => ui.BeginInvoke(() => saveAs?.ShowProgress(doing, pr)), audio, volumes, keys, blur);
+                    pr => ui.BeginInvoke(() => { mine!.Done = pr; if (job == mine) JobChanged?.Invoke(); }), audio, volumes, keys, blur, mine!.Stop.Token);
                 ClipTags.Copy(source, dest, (start, end), inputs: keys == null && (blur?.Speed ?? 1) == 1);
                 if (blur != null && blur.Speed != 1) ClipTags.Set(dest, ClipTags.Marks, null); // their times are off now
                 ClipLibrary.Refresh();
@@ -1696,6 +1730,7 @@ sealed class ClipView : StackPanel
                 OverlayController.Show(dest);
             }
         }
+        catch (OperationCanceledException) when (mine?.Stop.IsCancellationRequested == true) { Finish(); }
         catch (Exception e)
         {
             Log.Error(addon != null ? "add-on " + addon.Id : format == ExportFormat.Original ? "trim" : "convert", e);
@@ -1707,6 +1742,7 @@ sealed class ClipView : StackPanel
         {
             if (!IsSaving) return;
             IsSaving = false;
+            if (mine != null) { job = null; JobChanged?.Invoke(); }
             if (saveAs != null) saveAs.Visibility = Visibility.Collapsed;
             changed();
         }
@@ -1728,6 +1764,8 @@ sealed class SaveAsRow : StackPanel
     readonly Grid progress = new();
     readonly Border bar, fill;
     readonly TextBlock progressText;
+    readonly Chip stopButton;
+    Action? stop;
 
     // Which of the clip's sounds go into the saved part. Each new trim starts with the clip's sound as it is.
     readonly DockPanel soundRow = new() { LastChildFill = true, Margin = new Thickness(0, 0, 0, Theme.S(7)) };
@@ -1802,6 +1840,10 @@ sealed class SaveAsRow : StackPanel
         Grid.SetColumn(progressText, 1);
         progress.Children.Add(bar);
         progress.Children.Add(progressText);
+        stopButton = new Chip("Stop", Sym.Close, () => stop?.Invoke(), p) { ToolTip = "Stop without saving. The original clip stays as it is.", Margin = new Thickness(Theme.S(10), 0, 0, 0) };
+        progress.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(stopButton, 2);
+        progress.Children.Add(stopButton);
 
         Children.Add(choices);
         Children.Add(note);
@@ -1977,11 +2019,13 @@ sealed class SaveAsRow : StackPanel
 
     void ShowWord() => word.Text = ClipConverter.Word(s.ExportQuality);
 
-    public void ShowProgress(string doing, double fraction)
+    public void ShowProgress(string doing, double fraction, Action? stop = null)
     {
+        this.stop = stop;
+        stopButton.Visibility = stop != null ? Visibility.Visible : Visibility.Collapsed;
         blurRow.Visibility = keysRow.Visibility = choices.Visibility = note.Visibility = soundRow.Visibility = volumeRows.Visibility = Visibility.Collapsed;
         progress.Visibility = Visibility.Visible;
-        double w = Math.Max(Width - Theme.S(200), Theme.S(60));
+        double w = Math.Max(Width - Theme.S(stop != null ? 290 : 200), Theme.S(60));
         bar.Width = w;
         fill.Width = Math.Clamp(fraction, 0, 1) * w;
         progressText.Text = $"{doing}… {(int)(fraction * 100)}%";

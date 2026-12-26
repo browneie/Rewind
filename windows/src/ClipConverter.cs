@@ -42,18 +42,18 @@ static class ClipConverter
 
     public static Task<double> ConvertAsync(string source, double start, double end, ExportFormat format, int quality, string dest,
                                             Action<double> progress, int[]? audio = null, IReadOnlyDictionary<int, int>? volumes = null,
-                                            InputOverlay? inputs = null, BlurPreset? blur = null) => Task.Run(() =>
+                                            InputOverlay? inputs = null, BlurPreset? blur = null, CancellationToken stop = default) => Task.Run(() =>
     {
         if (blur != null && blur.Speed != 1)
         {
             // The new clip is its own length, so everything counts from its start.
             var keys = inputs == null ? null : inputs with { Track = inputs.Track.Paced(start, blur.Speed) };
             return F0eBlur.Render(source, start, end, blur, p => progress(p * 0.9), (picture, sound) =>
-                Convert(source, 0, (end - start) / blur.Speed, format, quality, dest, p => progress(0.9 + p * 0.1), audio: audio, volumes: volumes, inputs: keys, picture: picture, sound: sound));
+                Convert(source, 0, (end - start) / blur.Speed, format, quality, dest, p => progress(0.9 + p * 0.1), audio: audio, volumes: volumes, inputs: keys, picture: picture, sound: sound, stop: stop), stop);
         }
         double Run(string? picture, double done) => Convert(source, start, end, format, quality, dest, p => progress(done + p * (1 - done)),
-                                                            audio: audio, volumes: volumes, inputs: inputs, picture: picture);
-        return blur == null ? Run(null, 0) : F0eBlur.Render(source, start, end, blur, p => progress(p * 0.9), (picture, _) => Run(picture, 0.9));
+                                                            audio: audio, volumes: volumes, inputs: inputs, picture: picture, stop: stop);
+        return blur == null ? Run(null, 0) : F0eBlur.Render(source, start, end, blur, p => progress(p * 0.9), (picture, _) => Run(picture, 0.9), stop);
     });
 
     /// `start` and `end` are in seconds of the clip as it's shown (edit lists applied). Returns the new length.
@@ -65,7 +65,7 @@ static class ClipConverter
     /// `picture`: a video of just `start` to `end`, starting at 0, to use instead of the clip's own (F0eBlur). `sound`: the same for its sounds.
     public static double Convert(string source, double start, double end, ExportFormat format, int quality, string dest,
                                  Action<double> progress, int? bitrate = null, int[]? audio = null,
-                                 IReadOnlyDictionary<int, int>? volumes = null, InputOverlay? inputs = null, string? picture = null, string? sound = null, bool software = false)
+                                 IReadOnlyDictionary<int, int>? volumes = null, InputOverlay? inputs = null, string? picture = null, string? sound = null, bool software = false, CancellationToken stop = default)
     {
         var codec = format.Codec() ?? throw new RewindException("Nothing to convert to.");
         var r = Mp4Reader.Open(source);
@@ -123,6 +123,7 @@ static class ClipConverter
                         using var painter = inputs == null ? null : new InputPainter(gpu, inputs, v.Width, v.Height);
                         Decode(gpu, picture ?? source, v, Raw, k, f, e, first, length, (nv12, i, shown) =>
                         {
+                            stop.ThrowIfCancellationRequested();
                             painter?.Paint(nv12, at0 + v.Presented(i));
                             WaitFor(() => enc.Pending <= 3);
                             enc.Encode(nv12, (long)Math.Round(shown * Clock.Second));
@@ -175,6 +176,7 @@ static class ClipConverter
                     mp4.Write(s.Track, s.Size, s.Dts, s.Sync, s.Load);
                 mp4.Finish();
             }
+            stop.ThrowIfCancellationRequested();
             File.Move(tmp, dest);
             progress(1);
             return length;

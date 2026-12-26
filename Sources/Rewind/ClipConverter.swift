@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 
 /// What Trim saves: the original stream (no re-encode) or a new encode in another codec.
 enum ExportFormat: String, CaseIterable, Identifiable {
@@ -161,40 +162,45 @@ enum ClipConverter {
 
         let total = max(range.duration.seconds, 0.001), start = range.start.seconds
         let painter = inputs.map(InputPainter.init)
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            let group = DispatchGroup()
-            for (i, job) in jobs.enumerated() {
-                let (output, input, isVideo) = job
-                var finished = false
-                var lastReport = 0.0
-                group.enter()
-                input.requestMediaDataWhenReady(on: DispatchQueue(label: "rewind.convert.\(i)")) {
-                    guard !finished else { return }
-                    while input.isReadyForMoreMediaData {
-                        var next = output.copyNextSampleBuffer()
-                        if isVideo, film != nil { next = next?.moved(by: range.start) }
-                        if isVideo, let painter, let s = next, let frame = s.imageBuffer {
-                            next = painter.paint(frame, at: s.presentationTimeStamp.seconds).flatMap { s.with(image: $0) }
-                        }
-                        guard let sample = next, writer.status == .writing, input.append(sample) else {
-                            finished = true
-                            input.markAsFinished()
-                            group.leave()
-                            return
-                        }
-                        if isVideo {
-                            let p = min(max((sample.presentationTimeStamp.seconds - start) / total, 0), 1)
-                            if p - lastReport >= 0.01 { lastReport = p; Task { @MainActor in progress(p) } }
+        let stopped = OSAllocatedUnfairLock(initialState: false)
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                let group = DispatchGroup()
+                for (i, job) in jobs.enumerated() {
+                    let (output, input, isVideo) = job
+                    var finished = false
+                    var lastReport = 0.0
+                    group.enter()
+                    input.requestMediaDataWhenReady(on: DispatchQueue(label: "rewind.convert.\(i)")) {
+                        guard !finished else { return }
+                        while input.isReadyForMoreMediaData {
+                            var next = output.copyNextSampleBuffer()
+                            if isVideo, film != nil { next = next?.moved(by: range.start) }
+                            if isVideo, let painter, let s = next, let frame = s.imageBuffer {
+                                next = painter.paint(frame, at: s.presentationTimeStamp.seconds).flatMap { s.with(image: $0) }
+                            }
+                            guard let sample = next, !stopped.withLock({ $0 }), writer.status == .writing, input.append(sample) else {
+                                finished = true
+                                input.markAsFinished()
+                                group.leave()
+                                return
+                            }
+                            if isVideo {
+                                let p = min(max((sample.presentationTimeStamp.seconds - start) / total, 0), 1)
+                                if p - lastReport >= 0.01 { lastReport = p; Task { @MainActor in progress(p) } }
+                            }
                         }
                     }
                 }
+                group.notify(queue: .global()) { done.resume() }
             }
-            group.notify(queue: .global()) { done.resume() }
-        }
+        } onCancel: { stopped.withLock { $0 = true } }
 
+        if Task.isCancelled { writer.cancelWriting(); throw CancellationError() }
         for r in [reader, vReader] where r.status == .failed { writer.cancelWriting(); throw r.error ?? RewindError("Reading the clip failed.") }
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? RewindError("Writing the new file failed.") }
+        try Task.checkCancellation()
         try FileManager.default.moveItem(at: tmp, to: dest)
         Task { @MainActor in progress(1) } // don't wait for the main thread
     }

@@ -23,6 +23,7 @@ static class SelfTest
         ok &= TestInputs();
         ok &= TestPhone(dir);
         ok &= TestBlurRules();
+        ok &= TestStopping();
         ok &= TestRecorders();
         ok &= TestAddons(dir);
         ok &= TestHdr();
@@ -596,6 +597,19 @@ static class SelfTest
         (InputKeys.Left | InputKeys.Right, " 0x0 mouse"),
         (InputKeys.Space, "space:0,0,2 2x1"),
     };
+
+    /// Stopping a blur ends the program and what it started right away.
+    static bool TestStopping()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        bool ended = false;
+        try { F0eBlur.Run("cmd.exe", new[] { "/c", "ping -n 20 127.0.0.1" }, stop: stop.Token); }
+        catch (OperationCanceledException) { ended = true; }
+        bool ok = ended && watch.Elapsed.TotalSeconds < 10; // reading what ping says would last until ping ends
+        Console.WriteLine($"{(ok ? "" : "FAIL ")}stopping a blur: {(ok ? "ok" : $"ended {ended} after {watch.Elapsed.TotalSeconds:F1} s")}");
+        return ok;
+    }
 
     /// f0e blur's settings, frame rates and progress. (The Mac self-test has the same examples.)
     static bool TestBlurRules()

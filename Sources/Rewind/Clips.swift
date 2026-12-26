@@ -359,6 +359,8 @@ final class ClipPreview: ObservableObject {
     @Published var addBlur = false
     /// What's being done to the clip that `convertProgress` is about.
     @Published private(set) var converting = ""
+    /// Blurring or converting, which can be stopped by cancelling it.
+    @Published private(set) var conversion: Task<Void, Never>?
     /// The parts of the clip that were also saved as replays.
     @Published private(set) var marks: ClipMarks?
 
@@ -599,7 +601,8 @@ extension ClipPreview {
         convertProgress = 0
         converting = blur != nil ? "Blurring" : inputs != nil ? "Drawing your keys" : "Converting to \(format.label)"
         let quality = original ? 100 : exportQuality
-        Task {
+        conversion = Task {
+            defer { conversion = nil }
             let duration = (try? await AVURLAsset(url: source.url).load(.duration).seconds) ?? range.duration.seconds
             let whole = range.start.seconds < 0.05 && range.end.seconds > duration - 0.05
             let dest = ClipTrimmer.outputURL(for: source.url, label: ((whole ? [] : ["trimmed"]) + (original ? [] : [format.label])
@@ -635,6 +638,7 @@ extension ClipPreview {
             } catch {
                 isSavingTrim = false
                 convertProgress = nil
+                if Task.isCancelled { return }
                 Toast.error("Couldn't convert the clip", error)
             }
         }
@@ -857,6 +861,9 @@ struct SaveAsRow: View {
                     ProgressView(value: p).tint(Theme.accent).frame(maxWidth: .infinity)
                     Text("\(preview.converting)… \(Int(p * 100))%")
                         .font(Theme.font(10.5)).foregroundStyle(.secondary).monospacedDigit()
+                    if let conversion = preview.conversion {
+                        Chip(title: "Stop", icon: "xmark") { conversion.cancel() }.help("Stop without saving. The original clip stays as it is.")
+                    }
                 }
             } else {
                 // One line when there's room; in narrow layouts the slider drops to its own line.

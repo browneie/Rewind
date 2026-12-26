@@ -4,6 +4,9 @@ What changed for users, newest first. Full notes are on the [releases page](http
 
 ## Unreleased
 
+- **Stop** a blur or a conversion while it's running, with the button beside its progress. Nothing is saved, and the original clip stays as it is.
+- Mac: quitting Rewind during a blur also stops the blur. Before, it kept running in the background.
+- Windows: when you reopen the overlay during a blur or a conversion, its progress is still there.
 - Rewind's licence is now GPL-3.0 instead of MIT. It's still free, and nothing changes in how you use it.
 
 ## 2.8.0 (2026-12-26)
