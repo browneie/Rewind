@@ -312,14 +312,17 @@ private struct NumberRow: View {
 /// Something typed in, kept when the field is left.
 private struct TextRow: View {
     let title: String
+    var hint: String? = nil
     let text: String
+    /// Puts the cursor in the field when it changes.
+    var focus = 0
     let keep: (String) -> Void
     @State private var draft = ""
     @FocusState private var typing: Bool
     @Environment(\.settingsStyle) private var st
 
     var body: some View {
-        SRow(title: title) {
+        SRow(title: title, hint: hint) {
             TextField("", text: $draft)
                 .textFieldStyle(.plain).font(valueFont).foregroundStyle(st.text).focused($typing)
                 .padding(.horizontal, 10).padding(.vertical, 6).frame(width: 220)
@@ -330,6 +333,7 @@ private struct TextRow: View {
         }
         .onAppear { draft = text }
         .onChange(of: text) { draft = text }
+        .onChange(of: focus) { typing = true }
     }
 
     /// What wasn't taken goes back to what it was.
@@ -1018,6 +1022,8 @@ private struct Under<Content: View>: View {
 private struct BlurRows: View {
     @ObservedObject private var s = Settings.shared
     @ObservedObject private var download = BlurDownload.shared
+    /// Goes up with each new preset, to put the cursor in its name.
+    @State private var created = 0
 
     var body: some View {
         if !F0eBlur.supported {
@@ -1032,14 +1038,17 @@ private struct BlurRows: View {
                 SRow(title: "f0e blur \(version)", hint: "Kept up to date with Rewind") { SButton(title: "Remove") { download.remove() }.disabled(download.busy) }
             }
             ChoiceRow(title: "Preset", hint: "Trim lets you pick one for each clip", options: s.blurPresets.map { ($0.name, $0.name) }, selection: Binding { s.blurNow.name } set: { s.blurPreset = $0 })
-            SRow(title: "New preset") {
+            SRow(title: "Make your own", hint: "Starts as a copy of the one picked above") {
                 HStack(spacing: 6) {
-                    SButton(title: "Copy this one") { s.addBlurPreset(s.blurNow) }
+                    SButton(title: "+ Create preset") {
+                        s.addBlurPreset(BlurPreset(name: "My preset", values: s.blurNow.values))
+                        created += 1
+                    }
                     SButton(title: "Import a config…", action: importFile)
                     SButton(title: "Paste a config", action: paste)
                 }
             }
-            TextRow(title: "Name", text: s.blurNow.name) { name in
+            TextRow(title: "Preset name", hint: "Everything below is saved in this preset as you change it", text: s.blurNow.name, focus: created) { name in
                 let name = name.trimmingCharacters(in: .whitespaces)
                 guard !name.isEmpty, name.count <= 30, name != s.blurNow.name else { return }
                 s.blurNow.name = s.freeBlurName(name)

@@ -666,6 +666,7 @@ sealed class SettingsContent : StackPanel
         }, Footer("Blurs what moves in a clip you trim, with f0e blur (github.com/f0e/blur), a separate program. Check for Updates looks for a newer one too. The new clip's format and quality are the ones you pick in Trim."));
     }
 
+    bool nameBlur; // a preset was just made: put the cursor in its name
     /// The presets, and every setting of the one that's picked. `again` shows them anew.
     IEnumerable<FrameworkElement> BlurRows(Action again)
     {
@@ -689,7 +690,7 @@ sealed class SettingsContent : StackPanel
             s.AddBlur(preset);
             Toast.Show($"Added “{s.BlurNow.Name}”", left.Count == 0 ? "It's the preset Trim uses now." : $"Left out: {string.Join(", ", left)}.", Sym.Check, Theme.Accent);
         }
-        Button("Copy this one", () => s.AddBlur(s.BlurNow));
+        Button("+ Create preset", () => { s.AddBlur(s.BlurNow with { Name = "My preset" }); nameBlur = true; });
         Button("Import a config…", () =>
         {
             var own = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "blur");
@@ -704,21 +705,24 @@ sealed class SettingsContent : StackPanel
             try { Import(Clipboard.GetText(), "Pasted"); }
             catch (System.Runtime.InteropServices.ExternalException e) { Toast.Error("Couldn't read the clipboard", e); }
         });
-        yield return Row("New preset", add);
+        yield return Row("Make your own", add);
 
-        FrameworkElement Typed(string label, string text, Action<string> keep)
+        FrameworkElement Typed(string label, string text, Action<string> keep, bool focus = false)
         {
             var box = new TextBox { Width = 220, Text = text };
+            if (focus) box.Loaded += (_, _) => { box.Focus(); box.SelectAll(); };
             void Done() { if (box.Text == text) return; keep(box.Text); again(); }
             box.LostKeyboardFocus += (_, _) => Done();
             box.KeyDown += (_, e) => { if (e.Key == Key.Enter) Done(); };
             return Row(label, box);
         }
-        yield return Typed("Name", now.Name, text =>
+        bool naming = nameBlur;
+        nameBlur = false;
+        yield return Typed("Preset name", now.Name, text =>
         {
             text = text.Trim();
             if (text.Length is > 0 and <= 30 && text != s.BlurNow.Name) s.SetBlur(s.BlurNow with { Name = s.FreeBlurName(text) });
-        });
+        }, naming);
 
         foreach (var (title, options) in BlurOption.Groups)
         {
