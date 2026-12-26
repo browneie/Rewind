@@ -9,6 +9,7 @@ APP=build/Rewind.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/Rewind "$APP/Contents/MacOS/Rewind"
+strip -S "$APP/Contents/MacOS/Rewind" # debug info names the folders of whoever built it
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp Resources/phone.html "$APP/Contents/Resources/phone.html"
