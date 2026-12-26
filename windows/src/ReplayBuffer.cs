@@ -371,9 +371,12 @@ sealed class ReplayBuffer
     /// Waits for what's been handed to the drive (self-test).
     public static void WaitForDrive()
     {
-        using var done = new ManualResetEventSlim();
-        Drive.Do(done.Set);
-        done.Wait();
+        for (int i = 0; i < 2; i++) // writing a chunk can queue the removal of older ones
+        {
+            using var done = new ManualResetEventSlim();
+            Drive.Do(done.Set);
+            done.Wait();
+        }
     }
 
     void TrimPacketsLocked(List<(long Index, byte[] Data)> list, long before)
