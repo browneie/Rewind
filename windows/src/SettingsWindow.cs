@@ -638,20 +638,19 @@ sealed class SettingsContent : StackPanel
         var getLabel = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
         // Rebuilt when another preset is picked, or when a switch shows or hides others.
         var options = new StackPanel();
-        BlurPreset? shown = null;
         void Fill()
         {
             bool was = building;
             building = true;
             options.Children.Clear();
-            shown = s.BlurNow;
+            blurShown = s.BlurNow.Name;
             foreach (var row in BlurRows(() => Dispatcher.BeginInvoke(Fill))) options.Children.Add(row);
             building = was;
         }
         refreshers.Add(() =>
         {
             have = F0eBlur.Installed;
-            if (s.Blur && shown?.Name != s.BlurNow.Name) Fill();
+            if (s.Blur && blurShown != s.BlurNow.Name) Fill();
             getLabel.Text = !have ? "Blur needs f0e blur" : F0eBlur.Update is { } u ? $"f0e blur {u.Version} is out" : "f0e blur is ready";
             get.Content = installing == "f0e blur" ? "Installing…" : have ? "Update…" : "Install…";
             get.IsEnabled = installing == null;
@@ -666,20 +665,48 @@ sealed class SettingsContent : StackPanel
         }, Footer("Blurs what moves in a clip you trim, with f0e blur (github.com/f0e/blur), a separate program. Check for Updates looks for a newer one too. The new clip's format and quality are the ones you pick in Trim."));
     }
 
-    bool nameBlur; // a preset was just made: put the cursor in its name
+    string? blurShown, blurNaming; // the presets whose settings and whose name field are on the page
     /// The presets, and every setting of the one that's picked. `again` shows them anew.
     IEnumerable<FrameworkElement> BlurRows(Action again)
     {
         var now = s.BlurNow;
-        yield return Row("Preset (Trim lets you pick one for each clip)", Combo(s.BlurPresets.Select(p => (p.Name, p.Name)), now.Name, v => { s.PickBlur(v); again(); }));
+        yield return Row("Preset (Trim lets you pick one for each clip)", Combo(s.BlurPresets.Select(p => (p.Name, p.Name)), now.Name, v => { blurNaming = null; s.PickBlur(v); again(); }));
 
-        var add = new StackPanel { Orientation = Orientation.Horizontal };
-        void Button(string label, Action click)
+        static StackPanel Side() => new() { Orientation = Orientation.Horizontal };
+        Button Button(StackPanel to, string label, Action click)
         {
             var b = new Button { Content = label, Margin = new Thickness(6, 0, 0, 0) };
             b.Click += (_, _) => { click(); again(); };
-            add.Children.Add(b);
+            to.Children.Add(b);
+            return b;
         }
+        if (blurNaming == now.Name)
+        {
+            var name = new TextBox { Width = 220, Text = now.Name, MaxLength = 30 };
+            name.Loaded += (_, _) => { name.Focus(); name.SelectAll(); };
+            // Kept as it's typed, so leaving the page in the middle loses nothing. The page isn't rebuilt until it's done.
+            name.TextChanged += (_, _) =>
+            {
+                var text = name.Text.Trim();
+                if (text.Length == 0 || text == blurNaming || blurNaming != s.BlurNow.Name) return;
+                blurShown = blurNaming = s.FreeBlurName(text);
+                s.SetBlur(s.BlurNow with { Name = blurNaming });
+            };
+            name.KeyDown += (_, e) => { if (e.Key == Key.Enter) { blurNaming = null; again(); } };
+            var naming = Side();
+            naming.Children.Add(name);
+            Button(naming, "Done", () => blurNaming = null);
+            yield return Row("Preset name", naming);
+        }
+        else
+        {
+            var one = Side();
+            Button(one, "Rename", () => blurNaming = s.BlurNow.Name);
+            Button(one, "Delete", () => s.SetBlur(null)).IsEnabled = s.BlurPresets.Count > 1;
+            yield return Row("This preset", one);
+        }
+
+        var add = Side();
         void Import(string text, string name)
         {
             if (BlurPreset.Read(text, name) is not var (preset, left))
@@ -687,11 +714,12 @@ sealed class SettingsContent : StackPanel
                 Toast.Show("That isn't a blur config", "Use a .cfg file from f0e blur, or copy its text.", Sym.Warning, Theme.Orange);
                 return;
             }
+            blurNaming = null;
             s.AddBlur(preset);
             Toast.Show($"Added “{s.BlurNow.Name}”", left.Count == 0 ? "It's the preset Trim uses now." : $"Left out: {string.Join(", ", left)}.", Sym.Check, Theme.Accent);
         }
-        Button("+ Create preset", () => { s.AddBlur(s.BlurNow with { Name = "My preset" }); nameBlur = true; });
-        Button("Import a config…", () =>
+        Button(add, "+ Create preset", () => { s.AddBlur(s.BlurNow with { Name = "My preset" }); blurNaming = s.BlurNow.Name; });
+        Button(add, "Import a config…", () =>
         {
             var own = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "blur");
             var dlg = new OpenFileDialog { Title = "Choose a blur config", Filter = "blur configs (*.cfg)|*.cfg|All files|*.*", InitialDirectory = Directory.Exists(own) ? own : "" };
@@ -700,30 +728,21 @@ sealed class SettingsContent : StackPanel
             try { Import(new FileInfo(dlg.FileName).Length < 100_000 ? File.ReadAllText(dlg.FileName) : "", name.Length == 0 || name[0] == '.' ? "Imported" : name[..Math.Min(name.Length, 30)]); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Toast.Error("Couldn't read that file", e); }
         });
-        Button("Paste a config", () =>
+        Button(add, "Paste a config", () =>
         {
             try { Import(Clipboard.GetText(), "Pasted"); }
             catch (System.Runtime.InteropServices.ExternalException e) { Toast.Error("Couldn't read the clipboard", e); }
         });
         yield return Row("Make your own", add);
 
-        FrameworkElement Typed(string label, string text, Action<string> keep, bool focus = false)
+        FrameworkElement Typed(string label, string text, Action<string> keep)
         {
             var box = new TextBox { Width = 220, Text = text };
-            if (focus) box.Loaded += (_, _) => { box.Focus(); box.SelectAll(); };
             void Done() { if (box.Text == text) return; keep(box.Text); again(); }
             box.LostKeyboardFocus += (_, _) => Done();
             box.KeyDown += (_, e) => { if (e.Key == Key.Enter) Done(); };
             return Row(label, box);
         }
-        bool naming = nameBlur;
-        nameBlur = false;
-        yield return Typed("Preset name", now.Name, text =>
-        {
-            text = text.Trim();
-            if (text.Length is > 0 and <= 30 && text != s.BlurNow.Name) s.SetBlur(s.BlurNow with { Name = s.FreeBlurName(text) });
-        }, naming);
-
         foreach (var (title, options) in BlurOption.Groups)
         {
             yield return Pad(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold });
@@ -767,9 +786,6 @@ sealed class SettingsContent : StackPanel
                 }
             }
         }
-        var delete = new Button { Content = "Delete", IsEnabled = s.BlurPresets.Count > 1 };
-        delete.Click += (_, _) => { s.SetBlur(null); again(); };
-        yield return Row("Delete this preset", delete);
     }
 
     /// Settings from the other recorders on this PC (Recorder).

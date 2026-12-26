@@ -312,17 +312,14 @@ private struct NumberRow: View {
 /// Something typed in, kept when the field is left.
 private struct TextRow: View {
     let title: String
-    var hint: String? = nil
     let text: String
-    /// Puts the cursor in the field when it changes.
-    var focus = 0
     let keep: (String) -> Void
     @State private var draft = ""
     @FocusState private var typing: Bool
     @Environment(\.settingsStyle) private var st
 
     var body: some View {
-        SRow(title: title, hint: hint) {
+        SRow(title: title) {
             TextField("", text: $draft)
                 .textFieldStyle(.plain).font(valueFont).foregroundStyle(st.text).focused($typing)
                 .padding(.horizontal, 10).padding(.vertical, 6).frame(width: 220)
@@ -333,7 +330,6 @@ private struct TextRow: View {
         }
         .onAppear { draft = text }
         .onChange(of: text) { draft = text }
-        .onChange(of: focus) { typing = true }
     }
 
     /// What wasn't taken goes back to what it was.
@@ -1022,8 +1018,11 @@ private struct Under<Content: View>: View {
 private struct BlurRows: View {
     @ObservedObject private var s = Settings.shared
     @ObservedObject private var download = BlurDownload.shared
-    /// Goes up with each new preset, to put the cursor in its name.
-    @State private var created = 0
+    /// The preset whose name field is open, by the name it has now.
+    @State private var naming: String?
+    @State private var draft = ""
+    @FocusState private var typing: Bool
+    @Environment(\.settingsStyle) private var st
 
     var body: some View {
         if !F0eBlur.supported {
@@ -1037,34 +1036,62 @@ private struct BlurRows: View {
             } else if let version = download.version {
                 SRow(title: "f0e blur \(version)", hint: "Kept up to date with Rewind") { SButton(title: "Remove") { download.remove() }.disabled(download.busy) }
             }
-            ChoiceRow(title: "Preset", hint: "Trim lets you pick one for each clip", options: s.blurPresets.map { ($0.name, $0.name) }, selection: Binding { s.blurNow.name } set: { s.blurPreset = $0 })
+            ChoiceRow(title: "Preset", hint: "Trim lets you pick one for each clip", options: s.blurPresets.map { ($0.name, $0.name) }, selection: Binding { s.blurNow.name } set: { naming = nil; s.blurPreset = $0 })
+            if naming == s.blurNow.name {
+                SRow(title: "Preset name", hint: "Press Return when you're done") {
+                    HStack(spacing: 6) {
+                        TextField("", text: $draft)
+                            .textFieldStyle(.plain).font(valueFont).foregroundStyle(st.text).focused($typing)
+                            .padding(.horizontal, 10).padding(.vertical, 6).frame(width: 220)
+                            .overlay(RoundedRectangle(cornerRadius: st.radius).strokeBorder(st.line))
+                            .accessibilityLabel("Preset name")
+                            .onSubmit { naming = nil }
+                            .onAppear { DispatchQueue.main.async { typing = true } }
+                            .onChange(of: draft) { rename() }
+                        SButton(title: "Done") { naming = nil }
+                    }
+                }
+            } else {
+                SRow(title: "This preset", hint: s.blurPresets.count == 1 ? "The last one can't be deleted" : nil) {
+                    HStack(spacing: 6) {
+                        SButton(title: "Rename", action: startNaming)
+                        SButton(title: "Delete", destructive: true) {
+                            let name = s.blurNow.name
+                            s.blurPresets.removeAll { $0.name == name }
+                        }
+                        .disabled(s.blurPresets.count == 1).opacity(s.blurPresets.count == 1 ? 0.4 : 1)
+                    }
+                }
+            }
             SRow(title: "Make your own", hint: "Starts as a copy of the one picked above") {
                 HStack(spacing: 6) {
                     SButton(title: "+ Create preset") {
                         s.addBlurPreset(BlurPreset(name: "My preset", values: s.blurNow.values))
-                        created += 1
+                        startNaming()
                     }
                     SButton(title: "Import a config…", action: importFile)
                     SButton(title: "Paste a config", action: paste)
                 }
             }
-            TextRow(title: "Preset name", hint: "Everything below is saved in this preset as you change it", text: s.blurNow.name, focus: created) { name in
-                let name = name.trimmingCharacters(in: .whitespaces)
-                guard !name.isEmpty, name.count <= 30, name != s.blurNow.name else { return }
-                s.blurNow.name = s.freeBlurName(name)
-            }
             ForEach(BlurOption.groups, id: \.title) { group in
                 ForEach(group.options.filter { $0.shown(s.blurNow) }) { BlurOptionRow(option: $0) }
             }
-            SRow(title: "Delete this preset", hint: s.blurPresets.count == 1 ? "The last one stays" : nil) {
-                SButton(title: "Delete", destructive: true) {
-                    let name = s.blurNow.name
-                    s.blurPresets.removeAll { $0.name == name }
-                }
-                .disabled(s.blurPresets.count == 1).opacity(s.blurPresets.count == 1 ? 0.4 : 1)
-            }
             Note(text: "Made with f0e blur (github.com/f0e/blur, GPL-3.0), a separate program that Rewind runs for you. The new clip's format and quality are the ones you pick in Trim.")
         }
+    }
+
+    private func startNaming() {
+        draft = s.blurNow.name
+        naming = draft
+    }
+
+    /// Kept as it's typed, so leaving the page in the middle loses nothing.
+    private func rename() {
+        let name = draft.trimmingCharacters(in: .whitespaces)
+        guard naming == s.blurNow.name, !name.isEmpty, name.count <= 30, name != naming else { return }
+        let free = s.freeBlurName(name)
+        naming = free
+        s.blurNow.name = free
     }
 
     private func importFile() {
@@ -1083,6 +1110,7 @@ private struct BlurRows: View {
             Toast.show("That isn't a blur config", "Use a .cfg file from f0e blur, or copy its text.", icon: "exclamationmark.triangle.fill", tint: .orange)
             return
         }
+        naming = nil
         s.addBlurPreset(preset)
         Toast.show("Added “\(s.blurNow.name)”", left.isEmpty ? "It's the preset Trim uses now." : "Left out: \(left.joined(separator: ", ")).", icon: "checkmark.circle.fill", tint: Theme.accent)
     }
