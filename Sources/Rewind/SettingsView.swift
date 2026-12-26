@@ -1014,9 +1014,12 @@ private struct BlurRows: View {
         } else if !F0eBlur.supported {
             Note(text: "f0e blur only runs on Macs with Apple silicon.")
         } else if !download.installed {
-            SRow(title: "Download f0e blur", hint: "\(ByteCountFormatter.string(fromByteCount: F0eBlur.size, countStyle: .file)) from its GitHub page, about 350 MB once unpacked") {
-                SButton(title: download.busy ? "Downloading…" : "Download") { download.install() }.disabled(download.busy).opacity(download.busy ? 0.4 : 1)
+            let size = ByteCountFormatter.string(fromByteCount: download.found ? F0eBlur.programSize : F0eBlur.size, countStyle: .file)
+            SRow(title: download.found ? "Found blur on this Mac" : "Download f0e blur",
+                 hint: download.found ? "Rewind only needs its command-line part, \(size) from its GitHub page" : "\(size) from its GitHub page, about 350 MB once unpacked") {
+                SButton(title: download.busy ? "Downloading…" : download.found ? "Use it" : "Download") { download.install() }.disabled(download.busy).opacity(download.busy ? 0.4 : 1)
             }
+            .onAppear { download.look() }
             note
         } else {
             let own = FileManager.default.fileExists(atPath: F0eBlur.ownSettings.path)
@@ -1025,7 +1028,7 @@ private struct BlurRows: View {
                 strength
                 ChoiceRow(title: "Frame rate", options: [(0, "Same as the clip"), (60, "60"), (30, "30")], selection: $s.blurOptions.fps)
             }
-            SRow(title: "f0e blur is downloaded") { SButton(title: "Remove") { download.remove() } }
+            SRow(title: "f0e blur is ready", hint: "Remove only deletes Rewind's copy") { SButton(title: "Remove") { download.remove() } }
             note
         }
     }

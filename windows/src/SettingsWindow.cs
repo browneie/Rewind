@@ -653,6 +653,7 @@ sealed class SettingsContent : StackPanel
         {
             Toggle("Motion blur (in Trim)", s.Blur, v => { s.Blur = v; Refresh(); }),
             OnlyIf(() => s.Blur && !have, Row("Needs f0e blur", get)),
+            OnlyIf(() => s.Blur && have, Row("f0e blur", new TextBlock { Text = "Found on this PC" })),
             OnlyIf(() => s.Blur && have && own, Toggle("Use the blur app's settings", s.BlurOptions.OwnSettings, v => { s.BlurOptions = s.BlurOptions with { OwnSettings = v }; Refresh(); })),
             OnlyIf(Mine, Row("Strength", strength)),
             OnlyIf(Mine, Row("Frame rate", Combo(new[] { ("Same as the clip", 0), ("60 fps", 60), ("30 fps", 30) }, s.BlurOptions.Fps, v => s.BlurOptions = s.BlurOptions with { Fps = v }))),

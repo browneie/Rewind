@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import CryptoKit
 import VideoToolbox
@@ -70,7 +71,7 @@ final class AppleBlur {
 /// f0e's blur (github.com/f0e/blur), as its own program: it's GPL-3.0, so nothing of it is in Rewind. Turning it on downloads
 /// the official release, one version whose checksums are written down here.
 enum F0eBlur {
-    static let size: Int64 = 143_448_576
+    static let size: Int64 = 143_448_576, programSize: Int64 = 1_074_675
     private static let release = "https://github.com/f0e/blur/releases/download/v2.45/"
     private static let files = [
         ("blur-macOS-Release-arm64.dmg", "0efd73a2308d4c61e86dc9cc68c0185552ad994b73202d296587c06e6bc3076f"),
@@ -90,6 +91,13 @@ enum F0eBlur {
     #endif
     static var isInstalled: Bool { FileManager.default.isExecutableFile(atPath: program.path) }
 
+    /// The user's own blur app, when it's the version Rewind knows. It doesn't come with the command-line program.
+    static func ownApp() -> URL? {
+        NSWorkspace.shared.urlsForApplications(withBundleIdentifier: "com.f0e.blur").first {
+            $0.path != app.path && (try? checksum($0.appendingPathComponent("Contents/MacOS/Blur"))) == "4624e614f061706c927ec6acb9b2ee95dfd09dfc81c0c67b531ff040e58f5362"
+        }
+    }
+
     static func remove() throws { try FileManager.default.removeItem(at: folder) }
 
     static func install() async throws {
@@ -97,7 +105,8 @@ enum F0eBlur {
         let work = fm.temporaryDirectory.appendingPathComponent("Rewind-blur-\(UUID().uuidString)")
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: work) }
-        for (name, sum) in files {
+        let own = ownApp()
+        for (name, sum) in own == nil ? files : [files[1]] {
             let (tmp, response) = try await URLSession.shared.download(from: URL(string: release + name)!)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw RewindError("GitHub didn't send blur. Try again later.") }
             let file = work.appendingPathComponent(name)
@@ -105,11 +114,16 @@ enum F0eBlur {
             guard try checksum(file) == sum else { throw RewindError("The download isn't the blur release Rewind knows. Nothing was installed.") }
         }
         let mount = work.appendingPathComponent("mnt"), unpacked = work.appendingPathComponent("blur")
-        try fm.createDirectory(at: mount, withIntermediateDirectories: true)
         try fm.createDirectory(at: unpacked, withIntermediateDirectories: true)
-        try Updater.run("/usr/bin/hdiutil", ["attach", work.appendingPathComponent(files[0].0).path, "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount.path])
-        defer { Updater.eject(mount) }
-        try Updater.run("/usr/bin/ditto", [mount.appendingPathComponent("blur.app").path, unpacked.appendingPathComponent("blur.app").path])
+        if let own {
+            // A copy, so the user's app stays as it is. On the same drive macOS shares the files, so it takes no room.
+            try fm.copyItem(at: own, to: unpacked.appendingPathComponent("blur.app"))
+        } else {
+            try fm.createDirectory(at: mount, withIntermediateDirectories: true)
+            try Updater.run("/usr/bin/hdiutil", ["attach", work.appendingPathComponent(files[0].0).path, "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount.path])
+            defer { Updater.eject(mount) }
+            try Updater.run("/usr/bin/ditto", [mount.appendingPathComponent("blur.app").path, unpacked.appendingPathComponent("blur.app").path])
+        }
         // The command-line program looks for its parts beside itself, so it goes into the app.
         try Updater.run("/usr/bin/tar", ["-xzf", work.appendingPathComponent(files[1].0).path, "-C", unpacked.path])
         try fm.moveItem(at: unpacked.appendingPathComponent("blur-cli-macOS-Release-arm64"), to: unpacked.appendingPathComponent("blur.app/Contents/MacOS/blur-cli"))
@@ -232,6 +246,12 @@ final class BlurDownload: ObservableObject {
     static let shared = BlurDownload()
     @Published private(set) var installed = F0eBlur.isInstalled
     @Published private(set) var busy = false
+    @Published private(set) var found = false
+
+    func look() {
+        guard !installed else { return }
+        Task { found = await Task.detached { F0eBlur.ownApp() != nil }.value }
+    }
 
     func install() {
         guard !busy else { return }
