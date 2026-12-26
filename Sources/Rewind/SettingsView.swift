@@ -8,7 +8,7 @@ import ServiceManagement
 // MARK: - Pages
 
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case capture, video, audio, replay, saving, overlay, hotkeys, general
+    case capture, video, audio, replay, saving, overlay, hotkeys, addons, general
     var id: String { rawValue }
 
     var title: String {
@@ -20,6 +20,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .saving: "Saving"
         case .overlay: "Overlay"
         case .hotkeys: "Hotkeys"
+        case .addons: "Add-ons"
         case .general: "General"
         }
     }
@@ -35,6 +36,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .saving: return s.autoCleanup ? "\(s.cleanupDays) days" : "Keep all"
         case .overlay: return s.overlayLayout.name
         case .hotkeys: return s.hotkey(.toggleOverlay).isSet ? s.hotkey(.toggleOverlay).display : "—"
+        case .addons: return "\([s.saveMP3, s.clipConverter].filter { $0 }.count) on"
         case .general: return "v" + Updater.shared.currentVersion
         }
     }
@@ -42,7 +44,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
 /// Sidebar's tabs; each holds one or more pages.
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case recording, replay, overlay, hotkeys, general
+    case recording, replay, overlay, hotkeys, addons, general
     var id: String { rawValue }
 
     var title: String {
@@ -51,6 +53,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .replay: "Replay"
         case .overlay: "Overlay"
         case .hotkeys: "Hotkeys"
+        case .addons: "Add-ons"
         case .general: "General"
         }
     }
@@ -61,6 +64,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .replay: [.replay, .saving]
         case .overlay: [.overlay]
         case .hotkeys: [.hotkeys]
+        case .addons: [.addons]
         case .general: [.general]
         }
     }
@@ -437,6 +441,7 @@ struct SettingsPageView: View {
             case .saving: saving
             case .overlay: overlay
             case .hotkeys: hotkeys
+            case .addons: addons
             case .general: general
             }
         }
@@ -757,6 +762,14 @@ struct SettingsPageView: View {
         }
         SRow(title: "Reset to defaults") { SButton(title: "Reset") { s.resetHotkeys() } }
         Note(text: "Click a shortcut, then press the new keys. Press Esc to remove it. On a Mac keyboard, hold fn for F-keys unless they're set to work as standard function keys.")
+    }
+
+    // MARK: Add-ons
+
+    @ViewBuilder private var addons: some View {
+        ToggleRow(title: "Save as MP3", hint: "A button that saves a clip's sound", isOn: $s.saveMP3)
+        ToggleRow(title: "Clip converter", hint: "Adds H.264 and HEVC to Save as in Trim", isOn: $s.clipConverter)
+        Note(text: "Extras you can turn off to keep the overlay simple. Clips you already made with them stay.")
     }
 
     // MARK: General

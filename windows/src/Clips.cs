@@ -796,7 +796,7 @@ sealed class ClipPane : StackPanel
             actions.Children.Add(new Chip(ClipSharer.IsBusy(item.FilePath) ? $"{(int)(ClipSharer.Progress * 100)}%" : null, Sym.Copy,
                     () => ClipSharer.Copy(item.FilePath))
                 { ToolTip = "Copy to paste into Discord or anywhere", Margin = new Thickness(Theme.S(8), 0, 0, 0) });
-            if (item.IsVideo)
+            if (item.IsVideo && Settings.Shared.SaveMp3)
                 actions.Children.Add(new Chip(MP3Saver.IsBusy(item.FilePath) ? $"{(int)(MP3Saver.Progress * 100)}%" : null, Sym.Music,
                         () => MP3Saver.Save(item.FilePath))
                     { ToolTip = "Save as MP3: the clip's sound, next to it", Margin = new Thickness(Theme.S(8), 0, 0, 0) });
@@ -912,7 +912,7 @@ sealed class ClipPane : StackPanel
         }
         list.Add(new TextLink(ClipSharer.ButtonTitle(item.FilePath), brush, 13, () => ClipSharer.Copy(item.FilePath), underline,
             "Copy to paste into Discord or anywhere"));
-        if (item.IsVideo)
+        if (item.IsVideo && Settings.Shared.SaveMp3)
             list.Add(new TextLink(MP3Saver.ButtonTitle(item.FilePath), brush, 13, () => MP3Saver.Save(item.FilePath), underline,
                 "Save the clip's sound as an MP3, next to it"));
         if (item.IsVideo && view != null) list.Add(new TextLink("Save frame", brush, 13, view.SaveFrame, underline, "Save this frame as a picture"));
@@ -976,7 +976,7 @@ sealed class ClipPane : StackPanel
             }
             right.Children.Add(Square(ClipSharer.IsBusy(item.FilePath) ? $"{(int)(ClipSharer.Progress * 100)}%" : null, Sym.Copy,
                 () => ClipSharer.Copy(item.FilePath), "Copy to paste into Discord or anywhere"));
-            if (item.IsVideo)
+            if (item.IsVideo && Settings.Shared.SaveMp3)
                 right.Children.Add(Square(MP3Saver.IsBusy(item.FilePath) ? $"{(int)(MP3Saver.Progress * 100)}%" : null, Sym.Music,
                     () => MP3Saver.Save(item.FilePath), "Save as MP3: the clip's sound, next to it"));
             if (item.IsVideo) right.Children.Add(Square(null, Sym.Camera, view.SaveFrame, "Save this frame as a picture"));
@@ -1923,7 +1923,7 @@ sealed class SaveAsRow : StackPanel
         keysRow.Visibility = hasKeys && !gif ? Visibility.Visible : Visibility.Collapsed;
         progress.Visibility = Visibility.Collapsed;
         formats.Children.Clear();
-        foreach (var f in ClipConverter.Formats())
+        foreach (var f in ClipConverter.Formats(s.ClipConverter))
         {
             var choice = f;
             Pill(formats, f.Label(), s.ExportFormat == f, f == ExportFormat.Original ? "Keep the original video, no re-encoding"

@@ -784,7 +784,7 @@ sealed class OverlayWindow : Window
                 if (on) label.FontWeight = FontWeights.SemiBold;
                 var b = new Border
                 {
-                    Child = label, Padding = new Thickness(0, 0, 0, 12), Margin = new Thickness(0, 0, 20, 0), Cursor = Cursors.Hand,
+                    Child = label, Padding = new Thickness(0, 0, 0, 12), Margin = new Thickness(0, 0, 16, 0), Cursor = Cursors.Hand,
                     BorderBrush = p.TextBrush, BorderThickness = new Thickness(0, 0, 0, on ? 2 : 0), Background = Brushes.Transparent,
                 };
                 var target = t;

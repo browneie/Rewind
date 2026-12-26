@@ -11,10 +11,10 @@ using Microsoft.Win32;
 namespace Rewind;
 
 /// The pages of Settings: Console lists them, Sidebar groups them into tabs, the window shows them all.
-enum SettingsPage { Capture, Video, Audio, Replay, Saving, Overlay, Hotkeys, General }
+enum SettingsPage { Capture, Video, Audio, Replay, Saving, Overlay, Hotkeys, Addons, General }
 
 /// Sidebar's tabs; each holds one or more pages.
-enum SettingsTab { Recording, Replay, Overlay, Hotkeys, General }
+enum SettingsTab { Recording, Replay, Overlay, Hotkeys, Addons, General }
 
 static class SettingsPages
 {
@@ -24,6 +24,7 @@ static class SettingsPages
     public static string Title(this SettingsPage p) => p switch
     {
         SettingsPage.Replay => "Instant Replay",
+        SettingsPage.Addons => "Add-ons",
         _ => p.ToString(),
     };
 
@@ -40,11 +41,12 @@ static class SettingsPages
             SettingsPage.Saving => s.AutoCleanup ? $"{s.CleanupDays} days" : "Keep all",
             SettingsPage.Overlay => s.OverlayLayout.Name(),
             SettingsPage.Hotkeys => s.Hotkey(HotkeyAction.ToggleOverlay) is { IsSet: true } h ? h.Display : "—",
+            SettingsPage.Addons => $"{new[] { s.SaveMp3, s.ClipConverter, s.GameCapture && ObsGameCapture.Available }.Count(on => on)} on",
             _ => "v" + Updater.CurrentVersion,
         };
     }
 
-    public static string Title(this SettingsTab t) => t.ToString();
+    public static string Title(this SettingsTab t) => t == SettingsTab.Addons ? SettingsPage.Addons.Title() : t.ToString();
 
     /// Current values in a few characters, for the list of categories.
     public static string Summary(this SettingsTab t)
@@ -56,6 +58,7 @@ static class SettingsPages
             SettingsTab.Replay => SettingsPage.Replay.Summary(),
             SettingsTab.Overlay => $"{s.OverlayLayout.Name()} · {s.OverlayAppearance.Short()}",
             SettingsTab.Hotkeys => SettingsPage.Hotkeys.Summary(),
+            SettingsTab.Addons => SettingsPage.Addons.Summary(),
             _ => SettingsPage.General.Summary(),
         };
     }
@@ -66,6 +69,7 @@ static class SettingsPages
         SettingsTab.Replay => new[] { SettingsPage.Replay, SettingsPage.Saving },
         SettingsTab.Overlay => new[] { SettingsPage.Overlay },
         SettingsTab.Hotkeys => new[] { SettingsPage.Hotkeys },
+        SettingsTab.Addons => new[] { SettingsPage.Addons },
         _ => new[] { SettingsPage.General },
     };
 
@@ -273,16 +277,6 @@ sealed class SettingsContent : StackPanel
         FillApps();
         captureFooter = Footer("");
         Section("What to capture", new[] { Row("Capture", appPicker) }, captureFooter);
-
-        var gameToggle = Toggle("Game capture (experimental)", s.GameCapture, v => s.GameCapture = v);
-        gameToggle.IsEnabled = ObsGameCapture.Available;
-        Section("Game capture", new[] { gameToggle }, Footer(ObsGameCapture.Available
-            ? "When you capture one app, Rewind takes each frame straight from the game with OBS Studio's game capture hook, " +
-              "like OBS's Game Capture: exclusive fullscreen works, and nothing on top of the game is recorded. Rewind keeps " +
-              "recording the window until the first game frame arrives. Games with kernel anti-cheat (Valorant, Fortnite, CS2, " +
-              "Easy Anti-Cheat and BattlEye games and more) are never hooked. Server screenshare checks will see OBS's hook in the game."
-            : "Game capture uses OBS Studio's game capture hook. Install OBS Studio (winget install OBSProject.OBSStudio) to turn it on" +
-              (System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.X64 ? "." : " (it also needs the x64 version of Rewind).")));
 
         current = SettingsPage.Video;
         fallbackPicker = new ComboBox { MinWidth = 240 };
@@ -509,6 +503,23 @@ sealed class SettingsContent : StackPanel
         hotkeyRows.Add(Pad(reset));
         Section("Hotkeys", hotkeyRows.ToArray(), Footer("Click a shortcut, then press the new keys. Press Esc to remove it, or click it again to keep it. " +
             "Hotkeys work while a game has focus. If one is taken by another app (the NVIDIA or AMD overlay uses some of the same keys), pick a different one."));
+
+        current = SettingsPage.Addons;
+        Section("Add-ons", new[]
+        {
+            Toggle("Save as MP3", s.SaveMp3, v => s.SaveMp3 = v),
+            Toggle("Clip converter (H.264, HEVC and AV1 in Trim)", s.ClipConverter, v => s.ClipConverter = v),
+        }, Footer("Extras you can turn off to keep the overlay simple. Clips you already made with them stay."));
+
+        var gameToggle = Toggle("Game capture (experimental)", s.GameCapture, v => s.GameCapture = v);
+        gameToggle.IsEnabled = ObsGameCapture.Available;
+        Section("Game capture", new[] { gameToggle }, Footer(ObsGameCapture.Available
+            ? "When you capture one app, Rewind takes each frame straight from the game with OBS Studio's game capture hook, " +
+              "like OBS's Game Capture: exclusive fullscreen works, and nothing on top of the game is recorded. Rewind keeps " +
+              "recording the window until the first game frame arrives. Games with kernel anti-cheat (Valorant, Fortnite, CS2, " +
+              "Easy Anti-Cheat and BattlEye games and more) are never hooked. Server screenshare checks will see OBS's hook in the game."
+            : "Game capture uses OBS Studio's game capture hook. Install OBS Studio (winget install OBSProject.OBSStudio) to turn it on" +
+              (System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.X64 ? "." : " (it also needs the x64 version of Rewind).")));
 
         current = SettingsPage.General;
         capturingNow = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxWidth = 300, TextAlignment = TextAlignment.Right };

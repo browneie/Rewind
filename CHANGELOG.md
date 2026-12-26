@@ -6,6 +6,7 @@ What changed for users, newest first. Full notes are on the [releases page](http
 
 - A new overlay layout, **Text**: plain words down the left over a soft blur, without dimming the game. Settings, your clips and the player open in the middle. Pick it in Settings → Overlay.
 - With long replays on, turning Instant Replay off saves everything it recorded as one clip per unbroken stretch. The replays you saved along the way are highlighted under the player; click one to jump to it. Before, that footage was deleted.
+- Settings has an **Add-ons** page, where you can turn off **Save as MP3** and the **Clip converter** (H.264 and HEVC in Trim) if you don't use them. On Windows, game capture through OBS Studio moved there from Capture.
 - After an update, the overlay shows what's new the first time you open it.
 - Windows: a new look for the installer, with everything on one page: tick **Start with Windows** or **Desktop shortcut** and click Install. It no longer asks for a folder.
 - Mac: with a headset that has a microphone, app sound tracks could hold the headset's microphone instead of the app, even with "Record microphone" off. Now they only ever hold the app.

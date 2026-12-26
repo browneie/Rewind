@@ -301,6 +301,8 @@ sealed class Settings : INotifyPropertyChanged
         public int ExportQuality { get; set; } = 65;
         public bool RecordInputs { get; set; }
         public bool SessionRecap { get; set; } = true;
+        public bool SaveMp3 { get; set; } = true;
+        public bool ClipConverter { get; set; } = true;
         public bool PhoneAccess { get; set; }
         public string PhoneKey { get; set; } = "";
         public string? NotesSeen { get; set; }
@@ -434,6 +436,17 @@ sealed class Settings : INotifyPropertyChanged
     public bool RecordInputs { get => d.RecordInputs; set => Set(d.RecordInputs, value, v => d.RecordInputs = v); }
     /// Offer a game's new clips for review when it closes.
     public bool SessionRecap { get => d.SessionRecap; set => Set(d.SessionRecap, value, v => d.SessionRecap = v); }
+    /// Add-ons: the MP3 button, and converting in Trim.
+    public bool SaveMp3 { get => d.SaveMp3; set => Set(d.SaveMp3, value, v => d.SaveMp3 = v); }
+    public bool ClipConverter
+    {
+        get => d.ClipConverter;
+        set => Set(d.ClipConverter, value, v =>
+        {
+            d.ClipConverter = v;
+            if (!Rewind.ClipConverter.Formats(v).Contains(d.ExportFormat)) d.ExportFormat = ExportFormat.Original;
+        });
+    }
     /// Phone access, and the secret in its address.
     public bool PhoneAccess { get => d.PhoneAccess; set => Set(d.PhoneAccess, value, v => d.PhoneAccess = v); }
     /// The newest version whose changes were shown (WhatsNew). null when Rewind was used before it kept track.

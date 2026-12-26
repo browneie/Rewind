@@ -688,7 +688,7 @@ struct ClipPane: View {
                     }
                     Chip(title: sharer.busy == item.url ? "\(Int(sharer.progress * 100))%" : nil, icon: "doc.on.clipboard") { sharer.copy(item.url) }
                         .help("Copy to paste into Discord or anywhere")
-                    if item.isVideo {
+                    if item.isVideo, settings.saveMP3 {
                         Chip(title: mp3.busy == item.url ? "\(Int(mp3.progress * 100))%" : nil, icon: "music.note") { mp3.save(item.url) }
                             .help("Save as MP3: the clip's sound, next to it")
                     }
@@ -816,6 +816,7 @@ private struct ClipThumb: View {
 /// Under the player while trimming: what to save the trimmed part as, and how hard to compress it.
 struct SaveAsRow: View {
     @ObservedObject private var preview = ClipPreview.shared
+    @ObservedObject private var settings = Settings.shared
     @Environment(\.squareChrome) private var square
 
     var body: some View {
@@ -862,7 +863,7 @@ struct SaveAsRow: View {
             Text("Save as").font(Theme.font(10.5, .semibold)).foregroundStyle(.secondary).lineLimit(1)
                 .frame(width: labelWidth, alignment: .leading)
             HStack(spacing: Theme.s(3)) {
-                ForEach(ExportFormat.allCases) { f in formatButton(f) }
+                ForEach(ExportFormat.choices(converter: settings.clipConverter)) { f in formatButton(f) }
             }
         }
     }

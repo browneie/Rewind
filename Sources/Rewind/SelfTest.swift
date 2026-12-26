@@ -316,6 +316,8 @@ enum SelfTest {
     /// Re-encoding the recording to H.264 and HEVC at low, middle and top quality: every file intact and
     /// full length. (The synthetic frames are too plain to compare sizes; that was checked on real clips.)
     private static func testConvert(_ source: URL) -> Bool {
+        guard ExportFormat.choices(converter: true) == [.original, .h264, .hevc, .gif],
+              ExportFormat.choices(converter: false) == [.original, .gif] else { print("FAIL convert: choices"); return false }
         var ok = true
         for format in [ExportFormat.h264, .hevc] {
             for q in [0, 65, 100] {

@@ -20,8 +20,8 @@ static class ClipConverter
 
     public static string Word(int quality) => QualityWords.LastOrDefault(w => quality >= w.At).Word ?? QualityWords[0].Word;
 
-    /// Original, H.264, HEVC and AV1 (which needs a graphics card that can encode it).
-    public static IEnumerable<ExportFormat> Formats() => Enum.GetValues<ExportFormat>();
+    /// What Trim's "Save as" offers, with the Clip converter add-on on or off. AV1 needs a graphics card that can encode it.
+    public static IEnumerable<ExportFormat> Formats(bool converter) => Enum.GetValues<ExportFormat>().Where(f => converter || f.Codec() == null);
 
     public const string Av1Needs = "AV1 needs a graphics card that can encode it (NVIDIA RTX 40 series, AMD Radeon RX 7000, Intel Arc or newer).";
 

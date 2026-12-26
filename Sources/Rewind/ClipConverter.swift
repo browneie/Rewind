@@ -21,6 +21,9 @@ enum ExportFormat: String, CaseIterable, Identifiable {
         case .hevc: .hevc
         }
     }
+
+    /// What Trim's "Save as" offers, with the Clip converter add-on on or off.
+    static func choices(converter: Bool) -> [ExportFormat] { allCases.filter { converter || $0.codecType == nil } }
 }
 
 /// Re-encodes (part of) a clip into H.264 or HEVC at a chosen quality, on the hardware encoder.

@@ -21,6 +21,7 @@ static class SelfTest
         ok &= TestInputs();
         ok &= TestPhone(dir);
         ok &= TestGif();
+        ok &= TestFormats();
         ok &= TestHdr();
         ok &= TestBackdrop();
         ok &= TestWhatsNew();
@@ -652,6 +653,14 @@ static class SelfTest
         bool ok = all.Games.SequenceEqual(new[] { "Minecraft", "Roblox" }) && all.HasOther && roblox.SequenceEqual(new[] { files[1].Name }) &&
                   other.SequenceEqual(new[] { files[2].Name });
         if (!ok) Console.WriteLine("FAIL games");
+        return ok;
+    }
+
+    static bool TestFormats()
+    {
+        string on = string.Join(" ", ClipConverter.Formats(true)), off = string.Join(" ", ClipConverter.Formats(false));
+        bool ok = on == "Original H264 Hevc Av1 Gif" && off == "Original Gif";
+        Console.WriteLine($"{(ok ? "" : "FAIL ")}save as: {on} | converter off: {off}");
         return ok;
     }
 

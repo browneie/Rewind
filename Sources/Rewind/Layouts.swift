@@ -189,7 +189,7 @@ struct ConsoleLayout: View {
                                 .disabled(busy).opacity(busy ? 0.4 : 1)
                         }
                         TextButton(title: sharer.buttonTitle(for: item.url), color: Self.soft) { sharer.copy(item.url) }
-                        if item.isVideo {
+                        if item.isVideo, s.saveMP3 {
                             TextButton(title: mp3.buttonTitle(for: item.url), color: Self.soft) { mp3.save(item.url) }
                                 .help("Save the clip's sound as an MP3, next to it")
                         }
@@ -448,7 +448,7 @@ struct SidebarLayout: View {
                                 .disabled(preview.isSavingTrim)
                         }
                         TextButton(title: sharer.buttonTitle(for: item.url), color: p.muted, underline: true) { sharer.copy(item.url) }
-                        if item.isVideo {
+                        if item.isVideo, s.saveMP3 {
                             TextButton(title: mp3.buttonTitle(for: item.url), color: p.muted, underline: true) { mp3.save(item.url) }
                                 .help("Save the clip's sound as an MP3, next to it")
                         }
@@ -489,7 +489,7 @@ struct SidebarLayout: View {
                     .buttonStyle(.plain).help("Close").padding(.top, 8)
             }
             .padding(.horizontal, pad).padding(.top, 30).padding(.bottom, 18)
-            HStack(spacing: 20) {
+            HStack(spacing: 16) {
                 ForEach(SettingsTab.allCases) { t in
                     Button { state.settings = t.pages[0] } label: {
                         Text(t.title).font(.system(size: 13, weight: t == tab ? .semibold : .regular))
@@ -934,9 +934,11 @@ struct TextLayout: View {
                             .disabled(preview.isSavingTrim)
                     }
                     TextButton(title: sharer.buttonTitle(for: item.url), color: .white) { sharer.copy(item.url) }
-                    if item.isVideo {
+                    if item.isVideo, s.saveMP3 {
                         TextButton(title: mp3.buttonTitle(for: item.url), color: .white) { mp3.save(item.url) }
                             .help("Save the clip's sound as an MP3, next to it")
+                    }
+                    if item.isVideo {
                         TextButton(title: "Save frame", color: .white) { preview.saveFrame() }.help("Save this frame as a picture")
                     }
                     TextButton(title: "Rename", color: .white) { preview.beginRename() }
