@@ -96,7 +96,7 @@ Requires Xcode 16 or later.
 ```bash
 ./build.sh            # build/Rewind.app for this Mac
 ./version.sh X.Y.Z    # set the version number in every file that has it
-./release.sh 2.7.0    # universal, signed .dmg in dist/
+./release.sh 2.8.0    # universal, signed .dmg in dist/
 .build/release/Rewind --selftest /tmp/rewind-test   # test capture → encode → MP4 without screen permission
 ```
 

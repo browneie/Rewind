@@ -2,7 +2,7 @@
 
 What changed for users, newest first. Full notes are on the [releases page](https://github.com/browneie/Rewind/releases).
 
-## Unreleased
+## 2.8.0 (2026-12-26)
 
 - A new overlay layout, **Text**: plain words down the left over a soft blur, without dimming the game. Settings, your clips and the player open in the middle. Pick it in Settings → Overlay.
 - With long replays on, turning Instant Replay off saves everything it recorded as one clip per unbroken stretch. The replays you saved along the way are highlighted under the player; click one to jump to it. Before, that footage was deleted. When there's nothing to save, Rewind now says why.
