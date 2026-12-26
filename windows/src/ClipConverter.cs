@@ -65,7 +65,7 @@ static class ClipConverter
     /// `picture`: a video of just `start` to `end`, starting at 0, to use instead of the clip's own (F0eBlur). `sound`: the same for its sounds.
     public static double Convert(string source, double start, double end, ExportFormat format, int quality, string dest,
                                  Action<double> progress, int? bitrate = null, int[]? audio = null,
-                                 IReadOnlyDictionary<int, int>? volumes = null, InputOverlay? inputs = null, string? picture = null, string? sound = null)
+                                 IReadOnlyDictionary<int, int>? volumes = null, InputOverlay? inputs = null, string? picture = null, string? sound = null, bool software = false)
     {
         var codec = format.Codec() ?? throw new RewindException("Nothing to convert to.");
         var r = Mp4Reader.Open(source);
@@ -117,7 +117,7 @@ static class ClipConverter
                             }
                             catch (Exception ex) { encoderError ??= ex; }
                         }
-                    }, tuning, realtime: false);
+                    }, tuning, realtime: false, software);
                     try
                     {
                         using var painter = inputs == null ? null : new InputPainter(gpu, inputs, v.Width, v.Height);

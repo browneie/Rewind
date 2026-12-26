@@ -78,8 +78,9 @@ sealed class VideoEncoder : IDisposable
     public int Pending { get { lock (sync) return pending.Count; } }
 
     /// `realtime` false: offline encoding (converting a clip), without low-latency mode, so the encoder runs flat out.
+    /// `software`: Windows' own H.264 encoder. It goes to lower bitrates than a graphics card does.
     public VideoEncoder(Gpu gpu, int width, int height, int fps, VideoCodec codec, int bitrate, Action<EncodedFrame> onFrame,
-                        EncoderTuning? tuning = null, bool realtime = true)
+                        EncoderTuning? tuning = null, bool realtime = true, bool software = false)
     {
         this.gpu = gpu;
         this.onFrame = onFrame;
@@ -92,7 +93,7 @@ sealed class VideoEncoder : IDisposable
         config = new CodecConfig { Codec = codec, Width = width, Height = height, Fps = fps };
 
         Exception? lastError = null;
-        foreach (var (candidate, name, hardware) in Candidates(codec))
+        foreach (var (candidate, name, hardware) in Candidates(codec, software))
         {
             try
             {
@@ -157,13 +158,14 @@ sealed class VideoEncoder : IDisposable
         }
     }
 
-    static IEnumerable<(IMFTransform, string, bool)> Candidates(VideoCodec codec)
+    static IEnumerable<(IMFTransform, string, bool)> Candidates(VideoCodec codec, bool software)
     {
         var output = new RegisterTypeInfo { GuidMajorType = MediaTypeGuids.Video, GuidSubtype = Subtype(codec) };
         var input = new RegisterTypeInfo { GuidMajorType = MediaTypeGuids.Video, GuidSubtype = VideoFormatGuids.NV12 };
         foreach (var hardware in new[] { true, false })
         {
             if (!hardware && codec != VideoCodec.H264) yield break;
+            if (hardware && software) continue;
             var flags = (uint)((hardware ? EnumFlag.EnumFlagHardware : EnumFlag.EnumFlagSyncmft) | EnumFlag.EnumFlagSortandfilter);
             IMFActivateCollection? list = null;
             try { list = MediaFactory.MFTEnumEx(TransformCategoryGuids.VideoEncoder, flags, input, output); }

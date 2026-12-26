@@ -387,7 +387,8 @@ sealed class Controller
         {
             if (!ok || !Recording) return;
             engine.ForceKeyframe();
-            var hint = settings.HotkeyHint(HotkeyAction.ToggleRecording, "to stop");
+            var hint = engine.Paused ? "Close the overlay: the picture is held while it's open" : settings.HotkeyHint(HotkeyAction.ToggleRecording, "to stop");
+            Log.Info("recording started" + (engine.Paused ? ", with the overlay open" : ""));
             Toast.Show("Recording started", hint.Length == 0 ? null : hint, Sym.RecordFill, Theme.Record);
         });
     }

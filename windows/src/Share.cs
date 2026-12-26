@@ -82,7 +82,7 @@ static class ClipSharer
         }
         // 4% for the MP4 container, and a little room for the encoder's average drifting.
         double video = limit * 8 * 0.92 / duration - audio;
-        string label = Label((int)(limit / 1_000_000));
+        string label = Label(Math.Max((int)(limit / 1_000_000), 1)); // 0 would be "No limit"
         if (video < 150_000)
             throw new RewindException($"It's too long to fit in {label}. Trim it first, or raise the limit in Settings → Saving.");
 
@@ -91,12 +91,14 @@ static class ClipSharer
         var work = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(dest)!, "making " + System.IO.Path.GetFileName(dest));
         try
         {
-            for (int attempt = 0; attempt < 2; attempt++)
+            bool software = false;
+            for (int attempt = 0; attempt < 3; attempt++)
             {
                 if (File.Exists(work)) File.Delete(work);
                 int at = attempt;
+                bool slow = software;
                 ClipConverter.Convert(path, 0, duration, ExportFormat.H264, 0, work,
-                    p => progress(at == 0 ? p * 0.95 : 0.95 + p * 0.05), bitrate: (int)video, audio: r.AudioTracks.Any() ? new[] { 0 } : null);
+                    p => progress(at == 0 ? p * 0.95 : slow ? p : 0.95 + p * 0.05), bitrate: (int)video, audio: r.AudioTracks.Any() ? new[] { 0 } : null, software: software);
                 long size = FileSize(work);
                 if (size > 0 && size <= limit)
                 {
@@ -104,7 +106,9 @@ static class ClipSharer
                     return dest;
                 }
                 if (size == 0) throw new RewindException("Shrinking the clip didn't produce any video.");
-                video *= (double)limit / size * 0.9;
+                // NVIDIA's encoder has a lowest bitrate (about 1 Mbps at 720p60) whatever it's asked for; Windows' own goes lower.
+                if (!software && size > limit * 1.3) software = true;
+                else video *= (double)limit / size * 0.9;
             }
         }
         finally { try { File.Delete(work); } catch { } }

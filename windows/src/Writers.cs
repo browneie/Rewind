@@ -233,7 +233,7 @@ sealed class LiveRecorder
                 }
             }
             if (failure != null) throw failure;
-            if (mp4 == null) throw new RewindException("No video was captured.");
+            if (mp4 == null) throw new RewindException("No video was captured. If the overlay was open, close it to record: the picture is held while it's open.");
             long endPts = lastPts + Clock.Second / Math.Max(config!.Fps, 1);
             audio!.Finish(WriteAudio, endPts);
             foreach (var a in apps.Values) a.Pipeline.Finish((_, index, packet) => mp4.Write(a.Track, packet, index * Audio.AacFrame, true), endPts);

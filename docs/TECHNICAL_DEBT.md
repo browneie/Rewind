@@ -71,6 +71,11 @@ Known problems and limits. Add to this when you leave something behind, and move
 - **What:** it compiles, and picking the lines was tested on a Mac. Nobody has seen it on screen.
 - **Fix:** look at `whats-new.png` from `--render-ui`, then open the overlay after an update.
 
+### Fitting a clip with Windows' own encoder hasn't been tried (Windows)
+- **Where:** `ClipSharer.Fit` in `Share.cs`, `software` in `VideoEncoder.cs`
+- **What:** an RTX 5070 wouldn't go low enough for a very small limit, so Windows' own H.264 encoder takes over when the card is far off. It compiles; nobody has run it. It's also slower.
+- **Fix:** run `--selftest` on an NVIDIA PC; `share fit` covers it.
+
 ### The new installer hasn't been built or run (Windows)
 - **Where:** `windows/installer/Rewind.iss`, `Assets/Setup.png`
 - **What:** it was written on a Mac, where Inno Setup doesn't run, and checked only against Inno Setup's documentation and source.

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
@@ -58,14 +59,29 @@ sealed class ObsGameCapture : IDisposable
     {
         get
         {
-            foreach (var root in new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                                         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) })
+            foreach (var root in ObsRoots())
             {
-                var dir = Path.Combine(root, "obs-studio", "data", "obs-plugins", "win-capture");
+                var dir = Path.Combine(root, "data", "obs-plugins", "win-capture");
                 if (new[] { "graphics-hook64.dll", "inject-helper64.exe", "get-graphics-offsets64.exe" }.All(f => File.Exists(Path.Combine(dir, f))))
                     return dir;
             }
             return null;
+        }
+    }
+
+    /// Where OBS can be: the usual folder, the one its installer noted, or Steam's.
+    static IEnumerable<string> ObsRoots()
+    {
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "obs-studio");
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "obs-studio");
+        foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+        {
+            using var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
+            foreach (var (path, value) in new[] { (@"SOFTWARE\OBS Studio", ""), (@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 1905180", "InstallLocation") })
+            {
+                using var key = root.OpenSubKey(path);
+                if (key?.GetValue(value) is string { Length: > 0 } dir) yield return dir;
+            }
         }
     }
 
