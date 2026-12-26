@@ -1,71 +1,15 @@
 import AppKit
 import AVFoundation
 import CryptoKit
-import VideoToolbox
-
-/// The motion blur add-on: which one Trim uses. (The Windows app only has f0e's.)
-enum BlurKind: String, CaseIterable { case apple, f0e }
 
 /// Settings → Add-ons → Motion blur.
 struct BlurOptions {
-    var kind = BlurKind.apple
-    /// 1 to 100, for both kinds.
+    /// 1 to 100.
     var strength = 45
-    /// f0e only: the new clip's frame rate, 0 for the clip's own.
+    /// The new clip's frame rate, 0 for the clip's own.
     var fps = 0
-    /// f0e only: everything from the settings of the user's own blur app, instead of `strength` and `fps`.
+    /// Everything from the settings of the user's own blur app, instead of `strength` and `fps`.
     var ownSettings = false
-}
-
-/// macOS's own motion blur, one frame at a time. The keys are drawn after it, so they stay sharp.
-@available(macOS 15.4, *)
-final class AppleBlur {
-    static let pixels = kCVPixelFormatType_64RGBAHalf // the only kind it takes
-    private let processor = VTFrameProcessor()
-    private let strength: Int
-    private let pool: CVPixelBufferPool
-    private var previous: VTFrameProcessorFrame?, current: CMSampleBuffer?, started = false
-
-    init(width: Int, height: Int, strength: Int) throws {
-        guard VTMotionBlurConfiguration.isSupported,
-              let config = VTMotionBlurConfiguration(frameWidth: width, frameHeight: height, usePrecomputedFlow: false, qualityPrioritization: .quality,
-                                                     revision: VTMotionBlurConfiguration.defaultRevision) else {
-            throw RewindError("Apple's blur doesn't work with this clip on this Mac. Pick f0e blur in Settings, Add-ons.")
-        }
-        self.strength = min(max(strength, 1), 100)
-        var made: CVPixelBufferPool?
-        CVPixelBufferPoolCreate(nil, nil, config.destinationPixelBufferAttributes as CFDictionary, &made)
-        guard let made else { throw RewindError("There isn't enough memory to blur this clip.") }
-        pool = made
-        try processor.startSession(configuration: config)
-    }
-
-    deinit { processor.endSession() }
-
-    /// The next frame of `source`, blurred. It looks one frame ahead. nil at the end.
-    func next(from source: () -> CMSampleBuffer?) throws -> CMSampleBuffer? {
-        func picture() -> CMSampleBuffer? { while let s = source() { if s.imageBuffer != nil { return s } }; return nil }
-        if !started { current = picture() }
-        guard let sample = current else { return nil }
-        let after = picture()
-        var out: CVPixelBuffer?
-        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out)
-        func frame(_ s: CMSampleBuffer?) -> VTFrameProcessorFrame? { s.flatMap { s in s.imageBuffer.flatMap { VTFrameProcessorFrame(buffer: $0, presentationTimeStamp: s.presentationTimeStamp) } } }
-        guard let out, let now = frame(sample), let to = VTFrameProcessorFrame(buffer: out, presentationTimeStamp: sample.presentationTimeStamp),
-              let job = VTMotionBlurParameters(sourceFrame: now, nextFrame: frame(after), previousFrame: previous, nextOpticalFlow: nil, previousOpticalFlow: nil,
-                                               motionBlurStrength: strength, submissionMode: started ? .sequential : .random, destinationFrame: to) else {
-            throw RewindError("Couldn't blur this clip.")
-        }
-        // The async version returns before the picture is ready, which gives black frames.
-        let done = DispatchSemaphore(value: 0)
-        nonisolated(unsafe) var failure: Error?
-        processor.process(parameters: job) { _, error in failure = error; done.signal() }
-        done.wait()
-        if let failure { throw failure }
-        CVBufferPropagateAttachments(now.buffer, out)
-        (previous, current, started) = (now, after, true)
-        return sample.with(image: out)
-    }
 }
 
 /// f0e's blur (github.com/f0e/blur), as its own program: it's GPL-3.0, so nothing of it is in Rewind. Turning it on downloads
@@ -147,7 +91,7 @@ enum F0eBlur {
         // Without B-frames, which the Windows app's reader doesn't know.
         let fixed = ["timescale: false", "preview: false", "advanced: true", "video container: mp4", "custom ffmpeg filters: -c:v libx264 -preset veryfast -crf 10 -bf 0", "debug: false"]
         let keys = Set(fixed.map { $0.prefix { $0 != ":" } })
-        // 45 looks like f0e's 1.6, and like Apple's at 45.
+        // 45 is a blur amount of 1.6.
         // Settings below "advanced: false" don't count in blur either.
         let look = own?.components(separatedBy: "advanced: false")[0].split(whereSeparator: \.isNewline).filter { !keys.contains($0.prefix { $0 != ":" }) && !$0.hasPrefix("[") }.map(String.init) ?? [
             "blur: true", String(format: "blur amount: %.2f", locale: Locale(identifier: "en_US_POSIX"), Double(o.strength) / 45 * 1.6),

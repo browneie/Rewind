@@ -761,7 +761,7 @@ struct SettingsPageView: View {
     // MARK: Add-ons
 
     @ViewBuilder private var addons: some View {
-        ToggleRow(title: "Motion blur", hint: "Adds Blur to Trim", isOn: $s.blur.animation(.easeOut(duration: 0.15)))
+        ToggleRow(title: "Motion blur", hint: "Adds Blur to Trim, with f0e blur", isOn: $s.blur.animation(.easeOut(duration: 0.15)))
         if s.blur { Under { BlurRows() } }
         ToggleRow(title: "Record keys and clicks", hint: "Trim can then draw them on the clip", isOn: $s.recordInputs.animation(.easeOut(duration: 0.15)))
             .onChange(of: s.recordInputs) { _, on in if on { CGRequestListenEventAccess() } }
@@ -1006,12 +1006,7 @@ private struct BlurRows: View {
     @ObservedObject private var download = BlurDownload.shared
 
     var body: some View {
-        ChoiceRow(title: "Blur", options: [(.apple, "Apple blur"), (.f0e, "f0e blur")], selection: $s.blurOptions.kind, list: true)
-        if s.blurOptions.kind == .apple {
-            strength
-            Note(text: appleWorks ? "Built into macOS, nothing to download. It can smear the score and hotbar when the camera turns fast."
-                 : "Needs macOS 15.4 or newer. Use f0e blur on this one.")
-        } else if !F0eBlur.supported {
+        if !F0eBlur.supported {
             Note(text: "f0e blur only runs on Macs with Apple silicon.")
         } else if !download.installed {
             let size = ByteCountFormatter.string(fromByteCount: download.found ? F0eBlur.programSize : F0eBlur.size, countStyle: .file)
@@ -1033,13 +1028,12 @@ private struct BlurRows: View {
         }
     }
 
-    private var appleWorks: Bool { if #available(macOS 15.4, *) { true } else { false } }
     private var strength: some View {
         SliderRow(title: "Strength", hint: "\(s.blurOptions.strength)",
                   value: Binding(get: { Double(s.blurOptions.strength) }, set: { s.blurOptions.strength = Int($0.rounded()) }), range: 1...100)
     }
     private var note: some View {
-        Note(text: "A separate program by f0e (github.com/f0e/blur, GPL-3.0) that Rewind runs for you. It keeps the score and hotbar sharper than Apple's.")
+        Note(text: "A separate program by f0e (github.com/f0e/blur, GPL-3.0) that Rewind runs for you.")
     }
 }
 

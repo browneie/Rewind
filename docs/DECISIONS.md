@@ -7,6 +7,8 @@ Entries marked (inferred) give the likeliest reason from the code and history. N
 ## 2026-12: f0e's blur is downloaded, not included
 It's GPL-3.0 and 150 to 350 MB. As a separate program that Rewind runs, Rewind stays MIT and small. It comes from f0e's own release, with the checksum written in Rewind, instead of from a copy in a repo of ours: a copy would make us responsible for its source code and for SVP, a part of it that isn't free software. On the Mac, Rewind keeps its own copy because the command-line program only works inside the app, and the user's app shouldn't be changed.
 
+Apple's own motion blur (VideoToolbox, macOS 15.4) was tried and removed: it looked bad on real gameplay and smeared the score and hotbar.
+
 ## 2026-12: Turning Instant Replay off saves the session
 With long replays on, turning it off used to delete hours of footage without a word. Now it becomes a clip, with each saved replay highlighted; those replays are still clips of their own. Without long replays only the last minutes exist, and off still just means off. Quitting doesn't save, so an update or logging out never writes a huge file.
 

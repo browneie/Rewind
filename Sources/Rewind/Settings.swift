@@ -250,7 +250,7 @@ final class Settings: ObservableObject {
         static let inputs = "recordInputs", recap = "sessionRecap", phone = "phoneAccess", phoneKey = "phoneKey", games = "gameSettings"
         static let notesSeen = "whatsNewSeen"
         static let saveMP3 = "saveMP3", clipConverter = "clipConverter", saveGIF = "saveGIF", inputKeys = "inputKeys", inputPlace = "inputPlace"
-        static let blur = "blur", blurKind = "blurKind", blurStrength = "blurStrength", blurFps = "blurFps", blurOwn = "blurOwnSettings"
+        static let blur = "blur", blurStrength = "blurStrength", blurFps = "blurFps", blurOwn = "blurOwnSettings"
     }
 
     @Published var displayID: UInt32 { didSet { d.set(Int(displayID), forKey: K.display) } }
@@ -314,7 +314,7 @@ final class Settings: ObservableObject {
     @Published var blur: Bool { didSet { d.set(blur, forKey: K.blur) } }
     @Published var blurOptions: BlurOptions {
         didSet {
-            d.set(blurOptions.kind.rawValue, forKey: K.blurKind); d.set(blurOptions.strength, forKey: K.blurStrength)
+            d.set(blurOptions.strength, forKey: K.blurStrength)
             d.set(blurOptions.fps, forKey: K.blurFps); d.set(blurOptions.ownSettings, forKey: K.blurOwn)
         }
     }
@@ -396,7 +396,7 @@ final class Settings: ObservableObject {
         inputKeys = UInt32(clamping: d.integer(forKey: K.inputKeys))
         inputPlace = InputPlace(rawValue: d.string(forKey: K.inputPlace) ?? "") ?? .bottomLeft
         blur = d.bool(forKey: K.blur)
-        blurOptions = BlurOptions(kind: BlurKind(rawValue: d.string(forKey: K.blurKind) ?? "") ?? .apple, strength: min(max(d.integer(forKey: K.blurStrength), 1), 100),
+        blurOptions = BlurOptions(strength: min(max(d.integer(forKey: K.blurStrength), 1), 100),
                                   fps: max(d.integer(forKey: K.blurFps), 0), ownSettings: d.bool(forKey: K.blurOwn))
         phoneAccess = d.bool(forKey: K.phone)
         phoneKey = d.string(forKey: K.phoneKey) ?? ""

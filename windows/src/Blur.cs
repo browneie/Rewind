@@ -64,7 +64,7 @@ static class F0eBlur
         // Settings below "advanced: false" don't count in blur either.
         var look = own?.Split("advanced: false")[0].Split('\n', '\r').Where(l => l.Length > 0 && !l.StartsWith('[') && !fixedNames.Contains(Name(l))) ?? new[]
         {
-            // 45 looks like f0e's 1.6, and like Apple's at 45.
+            // 45 is a blur amount of 1.6.
             "blur: true", string.Create(CultureInfo.InvariantCulture, $"blur amount: {o.Strength / 45.0 * 1.6:F2}"),
             $"blur output fps: {(o.Fps > 0 ? Math.Min(o.Fps, clipFps) : clipFps)}", "blur weighting: gaussian_sym",
             "interpolate: true", $"interpolated fps: {Math.Max(1200, clipFps * 5)}", "interpolation method: svp",

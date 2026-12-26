@@ -865,8 +865,8 @@ enum SelfTest {
 
     /// f0e blur's settings, frame rates and progress. (The Windows self-test has the same examples.)
     private static func testBlurRules() -> Bool {
-        let plain = F0eBlur.config(BlurOptions(kind: .f0e, strength: 45, fps: 60), clipFps: 120)
-        let own = F0eBlur.config(BlurOptions(kind: .f0e, ownSettings: true), clipFps: 120, own: "[blur v2.45]\n\n- blur\nblur amount: 0.7\nquality: 30\ntimescale: true\ninput timescale: 2\nadvanced: false\n- advanced\ndeduplicate range: 9\n")
+        let plain = F0eBlur.config(BlurOptions(strength: 45, fps: 60), clipFps: 120)
+        let own = F0eBlur.config(BlurOptions(ownSettings: true), clipFps: 120, own: "[blur v2.45]\n\n- blur\nblur amount: 0.7\nquality: 30\ntimescale: true\ninput timescale: 2\nadvanced: false\n- advanced\ndeduplicate range: 9\n")
         let ok = plain.contains("blur amount: 1.60\nblur output fps: 60\n") && plain.contains("\ntimescale: false\n")
             && F0eBlur.config(BlurOptions(strength: 90, fps: 60), clipFps: 30).contains("blur amount: 3.20\nblur output fps: 30\n")
             && own.contains("blur amount: 0.7\n") && own.contains("-crf 10 -bf 0\n") && !own.contains("timescale: true") && !own.contains("range: 9")

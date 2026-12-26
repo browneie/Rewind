@@ -595,13 +595,12 @@ extension ClipPreview {
                 + (inputs != nil ? ["keys"] : []) + (blur != nil ? ["blur"] : [])).joined(separator: ", "))
             do {
                 let convert = { (from: URL, picture: URL?, done: Double) in
-                    try await ClipConverter.convert(from, range: range, format: format, quality: quality, to: dest, inputs: inputs,
-                                                    blur: blur?.kind == .apple ? blur?.strength : nil, picture: picture) { p in
+                    try await ClipConverter.convert(from, range: range, format: format, quality: quality, to: dest, inputs: inputs, picture: picture) { p in
                         ClipPreview.shared.convertProgress = done + p * (1 - done)
                     }
                 }
                 let run = { (from: URL) in
-                    guard let blur, blur.kind == .f0e else { return try await convert(from, nil, 0) }
+                    guard let blur else { return try await convert(from, nil, 0) }
                     try await F0eBlur.render(source.url, range: range, options: blur, progress: { ClipPreview.shared.convertProgress = $0 * 0.9 }) {
                         try await convert(from, $0, 0.9)
                     }

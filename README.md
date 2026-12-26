@@ -18,7 +18,7 @@ A ShadowPlay-style screen recorder for macOS. Rewind keeps the last few minutes 
 - **Overlay** (⌥Z): works over fullscreen games. You can play, trim, convert and delete clips right in the overlay, and change every setting there too. It has five layouts.
 - **Trim and convert**: cut a clip and save it as H.264 or HEVC, at any quality from "much smaller file" to "original", or as a short GIF. You hear the sounds you've picked at their volumes while you trim.
 - **Session recap**: when a game closes, Rewind offers the clips you saved in it to keep or delete.
-- **Motion blur** (Settings → Add-ons): blur what moves in a clip when you trim it, with Apple's own blur (macOS 15.4 or newer) or [f0e's blur](https://github.com/f0e/blur), a separate program that Rewind downloads if you ask for it. Off by default.
+- **Motion blur** (Settings → Add-ons): blur what moves in a clip when you trim it, with [f0e's blur](https://github.com/f0e/blur), a separate program that Rewind downloads if you ask for it. On a Mac it needs Apple silicon. Off by default.
 - **Keys and clicks** (Settings → Add-ons): draw the keys you pressed on a clip when you trim it. You pick which keys and mouse buttons, and where they go. Others are never looked at, and only while a game is in front.
 - **Favourites**, with an optional copy in a second folder, **Undo** for deletes, **Save frame**, and dragging clips straight out of the overlay.
 - **Settings per game**: another resolution, frame rate or quality while a game is open.
