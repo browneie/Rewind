@@ -135,7 +135,10 @@ final class OverlayController {
         let slideOut = Settings.shared.overlayLayout == .sidebar ? 0.3 : 0
         DispatchQueue.main.asyncAfter(deadline: .now() + slideOut) { [weak self] in
             if self?.panel == nil { ClipPreview.shared.close(); OverlayState.shared.settings = nil } // not if it was opened again meanwhile
-            NSAnimationContext.runAnimationGroup({ $0.duration = 0.12; p.animator().alphaValue = 0 }) { p.orderOut(nil) }
+            NSAnimationContext.runAnimationGroup({ $0.duration = 0.12; p.animator().alphaValue = 0 }) {
+                p.orderOut(nil)
+                p.contentView = nil // or it goes on following the clips, and Trim gets its player instead of the next overlay's
+            }
         }
     }
 }

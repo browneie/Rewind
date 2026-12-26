@@ -518,8 +518,10 @@ final class ClipPreview: ObservableObject {
             }
         }
         // AVKit keeps Trim greyed out until something moves; a hair off the end counts, so the whole clip can be saved too.
+        // Off the last end, not the clip's: after Stop it's the same clip again, and the same end wouldn't count as moving.
         if let current = player.currentItem, current.duration.isNumeric {
-            current.forwardPlaybackEndTime = current.duration - CMTime(value: 1, timescale: 1000)
+            let end = current.forwardPlaybackEndTime.isValid ? current.forwardPlaybackEndTime : current.duration
+            current.forwardPlaybackEndTime = end - CMTime(value: 1, timescale: 1000)
         }
     }
 

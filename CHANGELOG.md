@@ -8,6 +8,7 @@ What changed for users, newest first. Full notes are on the [releases page](http
 - Mac: quitting Rewind during a blur also stops the blur. Before, it kept running in the background.
 - Windows: when you reopen the overlay during a blur or a conversion, its progress is still there.
 - Rewind's licence is now GPL-3.0 instead of MIT. It's still free, and nothing changes in how you use it.
+- Mac: Trim works right away when you trim the same clip again, and after closing and opening the overlay during a blur.
 
 ## 2.8.0 (2026-12-26)
 
