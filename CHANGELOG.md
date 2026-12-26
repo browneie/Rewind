@@ -2,6 +2,10 @@
 
 What changed for users, newest first. Full notes are on the [releases page](https://github.com/browneie/Rewind/releases).
 
+## Unreleased
+
+- Rewind's licence is now GPL-3.0 instead of MIT. It's still free, and nothing changes in how you use it.
+
 ## 2.8.0 (2026-12-26)
 
 - A new overlay layout, **Text**: plain words down the left over a soft blur, without dimming the game. Settings, your clips and the player open in the middle. Pick it in Settings → Overlay.

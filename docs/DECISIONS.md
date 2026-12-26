@@ -4,6 +4,9 @@ Choices that aren't obvious from the code, and why they were made. Add new ones 
 
 Entries marked (inferred) give the likeliest reason from the code and history. Nobody wrote the reason down at the time, so check with the owner before relying on it.
 
+## 2026-12: Rewind is GPL-3.0
+It was MIT up to 2.8.0. OBS game capture speaks the protocol of OBS's hook, which is GPL-2.0 or later, so the MIT licence contradicted the note in `ObsGameCapture.cs`. GPL-3.0 settles that, and means that changed versions people share stay open. Released versions stay MIT, and the MIT notice for the code from them is in `docs/LICENSE-MIT.txt`. `browneie/rewind-addons` stays MIT, so add-ons can use any licence.
+
 ## 2026-12: Add-ons are separate programs, in their own repository
 Save as MP3, Save as GIF and the converter's formats moved to `browneie/rewind-addons`, and only show up once installed. Each is a small program that Rewind starts for one clip, so a broken one can't stop a recording, and anyone can write one without knowing Rewind's code. Rewind reads the clip for them, so most need no video code. On Windows a .NET add-on runs inside a second copy of Rewind.exe, which has .NET in it; its own copy would be 70 MB each.
 
@@ -12,7 +15,7 @@ Others can add theirs with a pull request, and it may be any program. They aren'
 Some add-ons have no program of their own. The converter's switches on formats in Rewind's converter, which Share, Free up space, blur and keys on clips need anyway. Keys and clicks, phone access, session recap and OBS game capture work inside the recorder or the overlay, so their code stays in Rewind; installing the add-on makes them appear and turns them on, and without it they're off.
 
 ## 2026-12: f0e's blur is downloaded, not included
-It's GPL-3.0 and 150 to 350 MB. As a separate program that Rewind runs, Rewind stays MIT and small. `browneie/rewind-addons` lists which version to get, so a new one doesn't need a new Rewind. The files themselves come from f0e's own release instead of a copy in that repo: a copy would make us responsible for its source code and for SVP, a part of it that isn't free software. On the Mac, Rewind keeps its own copy and doesn't look for a blur app the user installed. On Windows blur only comes as an installer, so it's shared with one that's already there.
+It's GPL-3.0 and 150 to 350 MB. As a separate program that Rewind runs, Rewind stays small and keeps its own licence. `browneie/rewind-addons` lists which version to get, so a new one doesn't need a new Rewind. The files themselves come from f0e's own release instead of a copy in that repo: a copy would make us responsible for its source code and for SVP, a part of it that isn't free software. On the Mac, Rewind keeps its own copy and doesn't look for a blur app the user installed. On Windows blur only comes as an installer, so it's shared with one that's already there.
 
 Apple's own motion blur (VideoToolbox, macOS 15.4) was tried and removed: it looked bad on real gameplay and smeared the score and hotbar.
 

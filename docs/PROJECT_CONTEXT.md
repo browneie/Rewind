@@ -1,6 +1,6 @@
 # Project context
 
-Rewind keeps the last few minutes of your screen in memory, so you can save a clip after something happens. It also records normally, takes screenshots, and has an in-game overlay to watch, trim and share clips. It's free, MIT licensed, and works without an account.
+Rewind keeps the last few minutes of your screen in memory, so you can save a clip after something happens. It also records normally, takes screenshots, and has an in-game overlay to watch, trim and share clips. It's free, GPL-3.0 licensed, and works without an account.
 
 There are **two separate apps with the same design**: Swift for macOS (`Sources/Rewind`), C# for Windows (`windows/src`). They share one file, `Resources/phone.html`. Everything else that has to match is kept in step by hand; see [Shared rules](ARCHITECTURE.md#shared-rules).
 

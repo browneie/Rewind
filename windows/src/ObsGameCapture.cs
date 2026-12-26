@@ -15,8 +15,8 @@ namespace Rewind;
 /// install into the game, hands it the Present offsets OBS's get-graphics-offsets helper finds, and copies the
 /// texture the hook shares. OBS's hook copies Direct3D 9/10/11/12, OpenGL and Vulkan games.
 ///
-/// OBS's hook and the protocol it speaks are GPL-2.0 (OBS Studio, github.com/obsproject/obs-studio). This copy of
-/// Rewind is for local use; one that's shared with anyone has to follow the GPL for this file.
+/// OBS's hook and the protocol it speaks are GPL-2.0 or later (OBS Studio, github.com/obsproject/obs-studio), which
+/// Rewind's own GPL-3.0 allows.
 sealed class ObsGameCapture : IDisposable
 {
     // hook_info in OBS's shared/obs-hook-config/graphics-hook-info.h (pack 8, 648 bytes).

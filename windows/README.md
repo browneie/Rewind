@@ -175,4 +175,6 @@ The files mirror `Sources/Rewind/` one to one, so a change on one side is easy t
 
 ## License
 
-[MIT](../LICENSE)
+[GPL-3.0](../LICENSE). You can use, change and share Rewind, but a changed version that you share has to come with its source code, under the same licence.
+
+Copyright (c) 2026 browneie and contributors. Versions up to 2.8.0 came out under the [MIT licence](../docs/LICENSE-MIT.txt), which still covers the code from them.

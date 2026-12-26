@@ -124,4 +124,6 @@ The Windows files are built before anyone can see the release, so a failed build
 
 ## License
 
-[MIT](LICENSE)
+[GPL-3.0](LICENSE). You can use, change and share Rewind, but a changed version that you share has to come with its source code, under the same licence.
+
+Copyright (c) 2026 browneie and contributors. Versions up to 2.8.0 came out under the [MIT licence](docs/LICENSE-MIT.txt), which still covers the code from them.

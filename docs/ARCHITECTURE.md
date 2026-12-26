@@ -137,4 +137,4 @@ Known differences:
 | `Updater` | a mistake here can't be fixed by an update. Never loosen the signature check |
 | `Uninstaller`, `Cleanup`, `Storage` | they remove files |
 | `ClipTags` names, file names | changing them orphans the notes and clips people already have |
-| `ObsGameCapture.cs` | works with GPL software; see TECHNICAL_DEBT |
+| `ObsGameCapture.cs` | works with OBS's GPL software, so Rewind has to stay under a GPL licence that allows it |

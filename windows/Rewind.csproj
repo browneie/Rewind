@@ -19,7 +19,7 @@
     <Version>2.8.0</Version>
     <Product>Rewind</Product>
     <Description>ShadowPlay-style screen recorder</Description>
-    <Copyright>MIT License</Copyright>
+    <Copyright>Copyright (c) 2026 browneie and contributors, GPL-3.0</Copyright>
     <!-- WPF Fluent theme and WinForms dark mode are still marked experimental in .NET 10. -->
     <!-- WFO0003: DPI awareness is set in app.manifest because WPF, not WinForms, owns the UI. -->
     <NoWarn>$(NoWarn);WPF0001;WFO5001;WFO0003</NoWarn>

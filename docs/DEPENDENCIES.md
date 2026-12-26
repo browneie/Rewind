@@ -17,7 +17,7 @@ They bring in `SharpGen.Runtime` and other Vortice packages. GitHub's advisory l
 
 .NET 10 with WPF for the interface, and Windows Forms for the tray icon. Released copies include .NET.
 
-**Optional, at the user's choice:** OBS Studio. Game capture runs the hook from the user's own OBS install. Rewind doesn't include any OBS files. See TECHNICAL_DEBT for the licence question.
+**Optional, at the user's choice:** OBS Studio. Game capture runs the hook from the user's own OBS install. Rewind doesn't include any OBS files. OBS is GPL-2.0 or later, which fits Rewind's GPL-3.0.
 
 The user can also let Rewind install OBS Studio, with winget.
 

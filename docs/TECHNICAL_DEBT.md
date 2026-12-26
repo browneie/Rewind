@@ -23,12 +23,6 @@ Known problems and limits. Add to this when you leave something behind, and move
 - **What:** game capture can turn HDR frames into normal colour, but nobody has seen the result on an HDR screen. It does nothing unless `REWIND_HDR=1` is set. How the two other capture methods look with HDR on hasn't been checked either.
 - **Fix:** record an HDR game with the switch set, compare it with the screen, then remove the switch. Whites are taken as 203 nits; read Windows' own setting if clips come out dark or bright.
 
-### The licence of OBS game capture
-- **Where:** `ObsGameCapture.cs`, `windows/README.md`
-- **What:** the file's own note says OBS's hook is GPL-2.0 and that a shared copy of Rewind has to follow the GPL for it. Rewind is MIT. No OBS files are included, so the note may be too strict.
-- **Why it matters:** the project contradicts itself about its licence.
-- **Fix:** the owner decides: get advice, change the Windows app's licence, or leave the feature out of public builds. It's experimental and off by default.
-
 ## Medium
 
 ### One sync check sometimes fails (Windows)
@@ -139,6 +133,7 @@ Known problems and limits. Add to this when you leave something behind, and move
 
 | When | What |
 |---|---|
+| Unreleased | Rewind was MIT while its OBS game capture said it had to follow the GPL |
 | 2.7.0 | a full drive or a crash lost the whole recording |
 | 2.7.0 | quitting, updating or shutting down could cut off a save |
 | 2.7.0 | cleanup could take clips renamed to something like "Replay best clutch" |
