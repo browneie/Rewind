@@ -25,7 +25,7 @@ enum OverlayLayout { Classic, Tiles, Panes, Console, Sidebar, Text }
 enum OverlayAppearance { System, Light, Dark }
 
 /// What Trim saves: the original stream (no re-encode) or a new encode in another codec.
-enum ExportFormat { Original, H264, Hevc, Av1, Gif }
+enum ExportFormat { Original, H264, Hevc, Av1 }
 
 enum Resolution { Native = 0, P2160 = 2160, P1440 = 1440, P1080 = 1080, P720 = 720 }
 
@@ -94,7 +94,6 @@ static class Labels
         ExportFormat.Original => "Original",
         ExportFormat.H264 => "H.264",
         ExportFormat.Hevc => "HEVC",
-        ExportFormat.Gif => "GIF",
         _ => "AV1",
     };
 
@@ -297,13 +296,11 @@ sealed class Settings : INotifyPropertyChanged
         public bool ShareLimitCustom { get; set; }
         public bool CheckForUpdates { get; set; } = true;
         public OverlayAppearance OverlayAppearance { get; set; } = OverlayAppearance.System;
-        public ExportFormat ExportFormat { get; set; } = ExportFormat.Original;
+        /// A format, or the id of an add-on. As text, so one that's gone can't keep the settings from loading.
+        public string SaveAs { get; set; } = "";
         public int ExportQuality { get; set; } = 65;
         public bool RecordInputs { get; set; }
         public bool SessionRecap { get; set; } = true;
-        public bool SaveMp3 { get; set; } = true;
-        public bool ClipConverter { get; set; } = true;
-        public bool SaveGif { get; set; } = true;
         public InputKeys InputKeys { get; set; } = InputLabels.Usual;
         public InputPlace InputPlace { get; set; }
         public bool Blur { get; set; }
@@ -356,6 +353,7 @@ sealed class Settings : INotifyPropertyChanged
         x.BlurPresets = x.BlurPresets?.Where(p => p is { Name.Length: > 0, Values: not null }).ToList() ?? new();
         if (x.BlurPresets.Count == 0) x.BlurPresets = Rewind.BlurPreset.Usual();
         x.BlurPreset ??= "";
+        x.SaveAs ??= "";
         foreach (var bad in x.Games.Where(g => g.Value == null).Select(g => g.Key).ToList()) x.Games.Remove(bad);
         x.CleanupDays = Math.Max(1, x.CleanupDays);
         x.ShareLimitMB = Math.Clamp(x.ShareLimitMB, 0, MaxShareLimitMB);
@@ -425,7 +423,17 @@ sealed class Settings : INotifyPropertyChanged
     /// Light, dark or the system's, for the Sidebar layout.
     public OverlayAppearance OverlayAppearance { get => d.OverlayAppearance; set => Set(d.OverlayAppearance, value, v => d.OverlayAppearance = v); }
     /// Trim's "Save as" and its quality 0–100, remembered between uses.
-    public ExportFormat ExportFormat { get => d.ExportFormat; set => Set(d.ExportFormat, value, v => d.ExportFormat = v); }
+    public ExportFormat ExportFormat
+    {
+        get => AddonStore.Formats.FirstOrDefault(f => f.ToString() == d.SaveAs);
+        set => Set(d.SaveAs, value.ToString(), v => d.SaveAs = v);
+    }
+    /// The add-on Trim saves with instead.
+    public Addon? ExportAddon
+    {
+        get => AddonStore.TrimAddons.FirstOrDefault(a => a.Id == d.SaveAs);
+        set => Set(d.SaveAs, value?.Id ?? "", v => d.SaveAs = v);
+    }
     public int ExportQuality { get => d.ExportQuality; set => Set(d.ExportQuality, Math.Clamp(value, 0, 100), v => d.ExportQuality = v); }
     /// 0xRRGGBB; used for Instant Replay, highlights and notifications.
     public uint AccentColor { get => d.AccentColor; set => Set(d.AccentColor, value & 0xFFFFFF, v => d.AccentColor = v); }
@@ -480,12 +488,6 @@ sealed class Settings : INotifyPropertyChanged
     public string BlurVersion { get => d.BlurVersion; set => Set(d.BlurVersion, value, v => d.BlurVersion = v); }
     /// Offer a game's new clips for review when it closes.
     public bool SessionRecap { get => d.SessionRecap; set => Set(d.SessionRecap, value, v => d.SessionRecap = v); }
-    /// Add-ons: the MP3 button, and what Trim saves as.
-    public bool SaveMp3 { get => d.SaveMp3; set => Set(d.SaveMp3, value, v => d.SaveMp3 = v); }
-    public bool ClipConverter { get => d.ClipConverter; set => Set(d.ClipConverter, value, v => { d.ClipConverter = v; CheckExportFormat(); }); }
-    public bool SaveGif { get => d.SaveGif; set => Set(d.SaveGif, value, v => { d.SaveGif = v; CheckExportFormat(); }); }
-    public IEnumerable<ExportFormat> ExportFormats => Rewind.ClipConverter.Formats(d.ClipConverter, d.SaveGif);
-    void CheckExportFormat() { if (!ExportFormats.Contains(d.ExportFormat)) d.ExportFormat = ExportFormat.Original; }
     /// Phone access, and the secret in its address.
     public bool PhoneAccess { get => d.PhoneAccess; set => Set(d.PhoneAccess, value, v => d.PhoneAccess = v); }
     /// The newest version whose changes were shown (WhatsNew). null when Rewind was used before it kept track.

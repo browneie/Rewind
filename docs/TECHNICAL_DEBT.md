@@ -96,15 +96,15 @@ Known problems and limits. Add to this when you leave something behind, and move
 - **What:** NVIDIA, AMD and OBS don't say where they keep their settings. The names came from other open-source programs that read them, and none of it has run on a PC with those recorders. A new version of one may move something; what isn't found is skipped.
 - **Fix:** try each on a real PC before the next release.
 
-### Blur and installing OBS Studio haven't run on a Windows PC
-- **Where:** `Blur.cs`, `ObsGameCapture.Install`
-- **What:** they were built on a Mac. Only the rules that need no Windows were tested there; the Mac app's f0e blur, which follows the same steps, was tried with real clips.
-- **Fix:** before the next release, install both from Settings → Add-ons and trim a clip with blur.
+### Add-ons, blur and installing OBS Studio haven't run on a Windows PC
+- **Where:** `Addons.cs`, `Blur.cs`, `ObsGameCapture.Install`
+- **What:** they were built on a Mac. Only the rules that need no Windows were tested there; the Mac app's f0e blur, which follows the same steps, was tried with real clips. The add-ons' own Windows programs ran on a Mac with real sound and pictures, but the part of Rewind that reads a clip for them didn't.
+- **Fix:** before the next release, install them all from Settings → Add-ons and trim a clip with blur.
 
 ### The list of add-ons isn't signed
-- **Where:** `BlurRelease` in `Blur.swift` and `Blur.cs`
-- **What:** Rewind's own updates have to be signed with its certificate, but `addons.json` isn't. Someone who took over the GitHub account could offer a changed blur.
-- **Fix:** sign the list with Rewind's certificate, before there are more add-ons.
+- **Where:** `BlurRelease` in `Blur.swift` and `Blur.cs`, `Addons.swift` and `Addons.cs`
+- **What:** Rewind's own updates have to be signed with its certificate, but `addons.json` isn't. Someone who took over the GitHub account could offer a changed blur or add-on, and an add-on can do anything Rewind can. Merging a harmful pull request without noticing does the same.
+- **Fix:** sign the list with Rewind's certificate, before the next release. The certificate can't be in the add-ons repository, so the list would be signed by hand after each merge.
 
 ## Low
 

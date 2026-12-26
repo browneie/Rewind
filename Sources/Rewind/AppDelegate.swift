@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .sink { [weak self] _ in self?.updateIcon() }
             .store(in: &cancellables)
 
+        AddonStore.shared.turnOffMissing()
         registerHotkeys(reportConflicts: true)
         settings.$hotkeys.dropFirst()
             .receive(on: RunLoop.main)
@@ -73,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return .terminateLater
     }
 
-    func applicationWillTerminate(_ notification: Notification) { LongReplay.removeLeftovers(); F0eBlur.stop() }
+    func applicationWillTerminate(_ notification: Notification) { LongReplay.removeLeftovers(); F0eBlur.stop(); AddonProgram.stop() }
 
     private func registerHotkeys(reportConflicts: Bool) {
         let bindings: [(Hotkey, () -> Void)] = HotkeyAction.allCases.map { action in

@@ -23,7 +23,8 @@ sealed record BlurRelease(string Version, BlurRelease.File[] Windows)
     static readonly string[] Places = { "https://github.com/f0e/blur/releases/download/", "https://github.com/browneie/rewind-addons/releases/download/" };
     sealed record AddonList(BlurRelease Blur);
 
-    public static async Task<BlurRelease> Newest() => Newest(await Updater.Text(new Uri(ListUrl)));
+    public static async Task<BlurRelease> Newest() => Newest(await List());
+    public static Task<string> List() => Updater.Text(new Uri(ListUrl));
 
     /// The listed version, or the known one when that's newer. Only files from f0e's releases or Rewind's own count.
     public static BlurRelease Newest(string json)

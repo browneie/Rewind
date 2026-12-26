@@ -16,13 +16,15 @@ struct BlurRelease: Decodable {
     ])
 
     /// The list of add-ons Rewind can download, in a repo of its own so a new version doesn't need a new Rewind.
-    private static let list = URL(string: "https://raw.githubusercontent.com/browneie/rewind-addons/main/addons.json")!
+    private static let listURL = URL(string: "https://raw.githubusercontent.com/browneie/rewind-addons/main/addons.json")!
     private static let places = ["https://github.com/f0e/blur/releases/download/", "https://github.com/browneie/rewind-addons/releases/download/"]
 
-    static func newest() async throws -> BlurRelease {
-        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: list, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
+    static func newest() async throws -> BlurRelease { try newest(in: try await list()) }
+
+    static func list() async throws -> Data {
+        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: listURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw RewindError("GitHub didn't send the list of add-ons.") }
-        return try newest(in: data)
+        return data
     }
 
     /// The listed version, or the known one when that's newer. Only files from f0e's releases or Rewind's own count.

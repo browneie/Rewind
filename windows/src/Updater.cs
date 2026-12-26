@@ -78,10 +78,12 @@ sealed class Updater
                     Changed?.Invoke();
                     Toast.Show($"f0e blur {F0eBlur.Update!.Version} is available", "Update the add-on in Settings, Add-ons.", Sym.Download, Theme.Accent, duration: 12);
                 }
+                await AddonStore.CheckForUpdates(tell: true);
                 return;
             }
             Offer = release;
             await F0eBlur.CheckForUpdate(); // shown in Settings; one notice at a time
+            await AddonStore.CheckForUpdates(tell: false);
             Set(Phase.Available);
             if (!userInitiated)
             {

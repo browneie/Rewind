@@ -331,6 +331,16 @@ final class ClipPreview: ObservableObject {
     @Published var exportFormat: ExportFormat = ExportFormat(rawValue: UserDefaults.standard.string(forKey: "exportFormat") ?? "") ?? .original {
         didSet { UserDefaults.standard.set(exportFormat.rawValue, forKey: "exportFormat") }
     }
+    /// The add-on Trim saves with instead, by id.
+    @Published var exportAddon: String? = UserDefaults.standard.string(forKey: "exportAddon") {
+        didSet { UserDefaults.standard.set(exportAddon, forKey: "exportAddon") }
+    }
+    var saveWith: Addon? { AddonStore.shared.trimAddons.first { $0.id == exportAddon } }
+    /// Back to Original when what was picked isn't installed any more.
+    func checkSaveAs() {
+        if saveWith == nil { exportAddon = nil }
+        if !AddonStore.shared.formats.contains(exportFormat) { exportFormat = .original }
+    }
     @Published var exportQuality: Int = UserDefaults.standard.object(forKey: "exportQuality") as? Int ?? 65 {
         didSet { UserDefaults.standard.set(exportQuality, forKey: "exportQuality") }
     }
@@ -512,9 +522,10 @@ final class ClipPreview: ObservableObject {
     }
 
     private func saveTrim(_ source: ClipItem, range: CMTimeRange) {
+        checkSaveAs()
         let format = exportFormat
         let choice = soundChoice, names = soundNames, volumes = soundVolumes
-        if format == .gif { saveGIF(source, range: range); return }
+        if let addon = saveWith { save(source, range: range, with: addon); return }
         let keys = drawInputs ? inputs.map { InputOverlay(track: $0, keys: Settings.shared.inputKeys, place: Settings.shared.inputPlace) } : nil
         let blur = addBlur && Settings.shared.blur && BlurDownload.shared.installed ? Settings.shared.blurNow : nil
         if keys != nil || blur != nil {
@@ -631,18 +642,17 @@ extension ClipPreview {
 }
 
 extension ClipPreview {
-    fileprivate func saveGIF(_ source: ClipItem, range: CMTimeRange) {
+    fileprivate func save(_ source: ClipItem, range: CMTimeRange, with addon: Addon) {
         isSavingTrim = true
         convertProgress = 0
-        let dest = ClipTrimmer.outputURL(for: source.url, label: "GIF", ext: "gif")
+        converting = addon.name
+        let dest = ClipTrimmer.outputURL(for: source.url, label: addon.label, ext: addon.extension)
         Task {
             do {
-                try await GifMaker.make(source.url, range: range, to: dest) { ClipPreview.shared.convertProgress = $0 }
-                ClipSharer.putOnClipboard(dest)
-                let bytes = ByteCountFormatter.string(fromByteCount: ClipSharer.fileSize(dest), countStyle: .file)
-                Toast.show("GIF saved and copied", "\(bytes) · paste it into Discord, or find it next to the clip", icon: "photo.on.rectangle", tint: Theme.accent,
-                           duration: 6, button: ("Show in Finder", { OverlayController.shared.hide(); reveal(dest) }))
-            } catch { Toast.error("Couldn't save the GIF", error) }
+                try await AddonProgram.run(addon, on: source.url, range: range, to: dest) { ClipPreview.shared.convertProgress = $0 }
+                AddonStore.saved(addon, dest)
+                ClipLibrary.shared.refresh()
+            } catch { Toast.error("\(addon.name) didn't work", error) }
             isSavingTrim = false
             convertProgress = nil
         }
@@ -662,7 +672,7 @@ struct ClipPane: View {
     var reservedHeight: CGFloat = 0
     var showsClose = true
     @ObservedObject private var sharer = ClipSharer.shared
-    @ObservedObject private var mp3 = MP3Saver.shared
+    @ObservedObject private var addons = AddonStore.shared
     @ObservedObject private var lib = ClipLibrary.shared
     @ObservedObject private var preview = ClipPreview.shared
     @ObservedObject private var settings = Settings.shared
@@ -706,9 +716,10 @@ struct ClipPane: View {
                     }
                     Chip(title: sharer.busy == item.url ? "\(Int(sharer.progress * 100))%" : nil, icon: "doc.on.clipboard") { sharer.copy(item.url) }
                         .help("Copy to paste into Discord or anywhere")
-                    if item.isVideo, settings.saveMP3 {
-                        Chip(title: mp3.busy == item.url ? "\(Int(mp3.progress * 100))%" : nil, icon: "music.note") { mp3.save(item.url) }
-                            .help("Save as MP3: the clip's sound, next to it")
+                    if item.isVideo {
+                        ForEach(addons.clipAddons) { a in
+                            Chip(title: addons.percent(a, for: item.url), icon: a.symbol) { addons.run(a, on: item.url) }.help("\(a.label): \(a.description)")
+                        }
                     }
                     if item.isVideo {
                         Chip(title: nil, icon: "camera") { preview.saveFrame() }.help("Save this frame as a picture")
@@ -836,6 +847,7 @@ struct SaveAsRow: View {
     @ObservedObject private var preview = ClipPreview.shared
     @ObservedObject private var blurAddon = BlurDownload.shared
     @ObservedObject private var settings = Settings.shared
+    @ObservedObject private var addons = AddonStore.shared
     @Environment(\.squareChrome) private var square
 
     var body: some View {
@@ -843,7 +855,7 @@ struct SaveAsRow: View {
             if let p = preview.convertProgress {
                 HStack(spacing: Theme.s(8)) {
                     ProgressView(value: p).tint(Theme.accent).frame(maxWidth: .infinity)
-                    Text("\(preview.exportFormat == .gif ? "Making the GIF" : preview.converting)… \(Int(p * 100))%")
+                    Text("\(preview.converting)… \(Int(p * 100))%")
                         .font(Theme.font(10.5)).foregroundStyle(.secondary).monospacedDigit()
                 }
             } else {
@@ -859,14 +871,14 @@ struct SaveAsRow: View {
                         HStack(spacing: Theme.s(8)) { quality }
                     }
                 }
-                if preview.exportFormat != .gif {
+                if preview.saveWith == nil {
                     if !preview.sounds.isEmpty { soundRow }
                     ForEach(preview.sounds.filter { preview.soundsOn.contains($0.track) }) { volumeRow($0) }
                     if preview.inputs != nil { keysRow }
                     if settings.blur { blurRow }
                 }
-                Text(preview.exportFormat == .gif
-                     ? "Drag the handles around up to \(Int(GifMaker.maxSeconds)) seconds, then click Trim. GIFs have no sound; the original is kept."
+                Text(preview.saveWith != nil
+                     ? "Drag the handles around \(preview.saveWith?.maxSeconds.map { "up to \(Int($0)) seconds" } ?? "the part you want"), then click Trim. The original is kept."
                      : settings.blur && preview.addBlur && blurAddon.installed
                      ? "Drag the yellow handles, then click Trim. Blurring takes a while, about 10 seconds for each second of a big clip; the original is kept."
                      : preview.drawInputs && preview.exportFormat == .original
@@ -885,13 +897,16 @@ struct SaveAsRow: View {
             Text("Save as").font(Theme.font(10.5, .semibold)).foregroundStyle(.secondary).lineLimit(1)
                 .frame(width: labelWidth, alignment: .leading)
             HStack(spacing: Theme.s(3)) {
-                ForEach(settings.exportFormats) { f in formatButton(f) }
+                ForEach(addons.formats) { f in formatButton(f) }
+                ForEach(addons.trimAddons) { a in
+                    pill(a.label, on: preview.saveWith == a) { preview.exportAddon = a.id }.help(a.description)
+                }
             }
         }
     }
 
     @ViewBuilder private var quality: some View {
-        if preview.exportFormat.codecType != nil {
+        if preview.saveWith == nil, preview.exportFormat.codecType != nil {
             Slider(value: Binding(get: { Double(preview.exportQuality) },
                                   set: { preview.exportQuality = Int($0.rounded()) }), in: 0...100)
                 .tint(Theme.accent).controlSize(.small).frame(minWidth: Theme.s(90))
@@ -990,8 +1005,8 @@ struct SaveAsRow: View {
     }
 
     private func formatButton(_ f: ExportFormat) -> some View {
-        pill(f.label, on: preview.exportFormat == f) { preview.exportFormat = f }
-            .help(f == .original ? "Keep the original video, no re-encoding" : f == .gif ? "A short, silent loop" : "Re-encode as \(f.label)")
+        pill(f.label, on: preview.saveWith == nil && preview.exportFormat == f) { preview.exportAddon = nil; preview.exportFormat = f }
+            .help(f == .original ? "Keep the original video, no re-encoding" : "Re-encode as \(f.label)")
     }
 
     private func pill(_ label: String, on: Bool, action: @escaping () -> Void) -> some View {

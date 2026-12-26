@@ -27,7 +27,7 @@ static class App
         };
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Error("unhandled", e.ExceptionObject as Exception ?? new Exception("unknown"));
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Error("task", e.Exception); e.SetObserved(); };
-        app.Startup += (_, _) => tray = new Tray(args);
+        app.Startup += (_, _) => { AddonStore.TurnOffMissing(); tray = new Tray(args); };
         app.Exit += (_, _) => tray?.Dispose();
         // Windows is shutting down or signing out: it allows about 5 seconds, then ends Rewind. A recording that isn't
         // done by then is finished the next time Rewind opens (Mp4Muxer.Recover).
@@ -48,6 +48,7 @@ static class App
         OverlayController.Hide();
         await Controller.Shared.ShutdownAsync();
         F0eBlur.Stop();
+        AddonProgram.Stop();
         tray?.Dispose();
         System.Windows.Application.Current.Shutdown();
     }

@@ -37,7 +37,7 @@ Windows, from `windows`:
 .\build\Rewind.exe --selftest-basic $env:TEMP\rewind    # needs no graphics card or sound
 ```
 
-Both self-tests make their own video and sound, so they need no screen permission. They cover the encoder, the replay buffer, saving, recording, a recording that was cut off, trimming, converting, sharing, MP3, cleanup, renaming, grouping by game, keys on clips and phone access. **They don't cover** real screen capture, real games, the overlay, hotkeys, updating or uninstalling. Those need a person.
+Both self-tests make their own video and sound, so they need no screen permission. They cover the encoder, the replay buffer, saving, recording, a recording that was cut off, trimming, converting, sharing, running add-ons, cleanup, renaming, grouping by game, keys on clips and phone access. **They don't cover** real screen capture, real games, the overlay, hotkeys, updating or uninstalling. Those need a person.
 
 | On GitHub | When | What |
 |---|---|---|

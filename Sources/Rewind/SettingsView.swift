@@ -36,7 +36,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .saving: return s.autoCleanup ? "\(s.cleanupDays) days" : "Keep all"
         case .overlay: return s.overlayLayout.name
         case .hotkeys: return s.hotkey(.toggleOverlay).isSet ? s.hotkey(.toggleOverlay).display : "—"
-        case .addons: return "\([s.blur, s.recordInputs, s.phoneAccess, s.sessionRecap, s.saveGIF, s.saveMP3, s.clipConverter].filter { $0 }.count) on"
+        case .addons: return "\((s.blur ? 1 : 0) + AddonStore.shared.installed.count) on"
         case .general: return "v" + Updater.shared.currentVersion
         }
     }
@@ -777,20 +777,7 @@ struct SettingsPageView: View {
     @ViewBuilder private var addons: some View {
         ToggleRow(title: "Motion blur", hint: "Adds Blur to Trim", isOn: $s.blur.animation(.easeOut(duration: 0.15)))
         if s.blur { Under { BlurRows() } }
-        ToggleRow(title: "Record keys and clicks", hint: "Trim can then draw them on the clip", isOn: $s.recordInputs.animation(.easeOut(duration: 0.15)))
-            .onChange(of: s.recordInputs) { _, on in if on { CGRequestListenEventAccess() } }
-        if s.recordInputs { Under { InputRows() } }
-        ToggleRow(title: "Phone access", hint: "Watch and download clips on a phone on the same Wi-Fi", isOn: $s.phoneAccess.animation(.easeOut(duration: 0.15)))
-            .onChange(of: s.phoneAccess) { _, on in
-                if on, s.phoneKey.isEmpty { s.phoneKey = PhoneServer.newKey() }
-                PhoneServer.shared.update()
-            }
-        if s.phoneAccess { Under { PhoneRows() } }
-        ToggleRow(title: "Session recap", hint: "When a game closes, offers its new clips to keep or delete", isOn: $s.sessionRecap)
-        ToggleRow(title: "Save as GIF", hint: "Adds GIF to Save as in Trim, for up to \(Int(GifMaker.maxSeconds)) seconds", isOn: $s.saveGIF)
-        ToggleRow(title: "Save as MP3", hint: "A button that saves a clip's sound", isOn: $s.saveMP3)
-        ToggleRow(title: "Clip converter", hint: "Adds H.264 and HEVC to Save as in Trim", isOn: $s.clipConverter)
-        Note(text: "Extras you can turn off to keep the overlay simple. Clips you already made with them stay.")
+        AddonRows()
     }
 
     // MARK: General
@@ -1117,6 +1104,36 @@ private struct BlurRows: View {
 
     private func button(_ title: String) -> some View {
         SButton(title: download.busy ? "Downloading…" : title) { download.install() }.disabled(download.busy).opacity(download.busy ? 0.4 : 1)
+    }
+}
+
+/// Settings → Add-ons: the ones from rewind-addons that are installed, and the ones that aren't.
+private struct AddonRows: View {
+    @ObservedObject private var store = AddonStore.shared
+
+    var body: some View {
+        ForEach(store.installed) { a in
+            SRow(title: a.name, hint: hint(a)) {
+                HStack(spacing: 6) {
+                    if let new = store.update(for: a) { button("Update", new) }
+                    SButton(title: "Remove") { store.remove(a) }
+                }
+            }
+            if a.feature == "keys" { Under { InputRows() } }
+            if a.feature == "phone" { Under { PhoneRows() } }
+        }
+        if !store.missing.isEmpty { Note(text: "More add-ons") }
+        ForEach(store.missing) { a in
+            SRow(title: a.name, hint: hint(a)) { button("Install", a) }
+        }
+        Note(text: (store.problem.map { $0 + " " } ?? "") + "Add-ons are small programs that can do anything on your Mac that Rewind can. Each one is checked before it's listed, and anyone can make one: github.com/browneie/rewind-addons")
+            .task { await store.refresh() }
+    }
+
+    private func hint(_ a: Addon) -> String { a.author == "browneie" ? a.description : "\(a.description) By \(a.author)." }
+
+    private func button(_ title: String, _ a: Addon) -> some View {
+        SButton(title: store.installing == a.id ? "Installing…" : title) { store.install(a) }.disabled(store.installing != nil).opacity(store.installing != nil ? 0.4 : 1)
     }
 }
 

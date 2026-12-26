@@ -136,7 +136,7 @@ enum SelfTest {
         if !testBlurRules() { failed = true }
         if !testBackup(dir: dir) { failed = true }
         if !testRename(dir: dir) { failed = true }
-        if !testMP3(recURL, dir: dir) { failed = true }
+        if !testAddons(recURL, dir: dir) { failed = true }
         if !testInputs(recURL) { failed = true }
         if !testPictures(recURL) { failed = true }
         if !testPhone(recURL, dir: dir) { failed = true }
@@ -220,21 +220,6 @@ enum SelfTest {
         if size == nil || size!.0 != Int(natural?.width ?? 0) || size!.1 != Int(natural?.height ?? 0) { print("FAIL save frame"); ok = false }
         if let frame { try? FileManager.default.removeItem(at: frame) }
 
-        let dest = ClipTrimmer.outputURL(for: source, label: "GIF", ext: "gif")
-        let made: Error? = wait {
-            do { try await GifMaker.make(source, range: CMTimeRange(start: CMTime(value: 1, timescale: 1), duration: CMTime(value: 2, timescale: 1)), to: dest) { _ in }; return nil }
-            catch { return error }
-        }
-        let gif = CGImageSourceCreateWithURL(dest as CFURL, nil), count = gif.map(CGImageSourceGetCount) ?? 0
-        let delay = gif.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
-            .flatMap { ($0[kCGImagePropertyGIFDictionary] as? [CFString: Any])?[kCGImagePropertyGIFDelayTime] as? Double } ?? 0
-        print("gif: \(count) frames × \(delay) s, \(ClipSharer.fileSize(dest)) bytes")
-        if made != nil || abs(Double(count) * delay - 2) > 0.1 { print("FAIL gif: \(made.map { "\($0)" } ?? "wrong length")"); ok = false }
-        try? FileManager.default.removeItem(at: dest)
-        let refused: Bool = wait {
-            do { try await GifMaker.make(source, range: CMTimeRange(start: .zero, duration: CMTime(value: 60, timescale: 1)), to: dest) { _ in }; return false } catch { return true }
-        }
-        if !refused { print("FAIL gif: a minute-long one should be refused"); ok = false }
         return ok
     }
 
@@ -267,69 +252,55 @@ enum SelfTest {
         return ok
     }
 
-    /// The MP3 encoder: a tone and speech-like sound decode (with Apple's decoder) to what went in, in stereo at
-    /// 48 kHz and in mono at 44.1 kHz; and Save as MP3 turns the recording's sound into an MP3 of the same length.
-    private static func testMP3(_ source: URL, dir: URL) -> Bool {
+    /// Add-ons get exactly the pictures and sound they ask for, their errors reach the user, and a list or a manifest can't
+    /// name files outside their folder. A script stands in for one: the real ones are tested in rewind-addons.
+    private static func testAddons(_ source: URL, dir: URL) -> Bool {
+        let folder = dir.appendingPathComponent("addons"), fm = FileManager.default
+        try? fm.removeItem(at: folder)
+        defer { try? fm.removeItem(at: folder) }
+        func make(_ id: String, _ more: String, _ script: String) -> Addon? {
+            let home = folder.appendingPathComponent(id)
+            try? fm.createDirectory(at: home, withIntermediateDirectories: true)
+            try? Data(#"{"id":"\#(id)","name":"Test","version":"1.0.0","author":"a","description":"d","place":"clip","button":"B",\#(more)}"#.utf8).write(to: home.appendingPathComponent("addon.json"))
+            fm.createFile(atPath: home.appendingPathComponent("run").path, contents: Data("#!/bin/bash\n\(script)\n".utf8), attributes: [.posixPermissions: 0o755])
+            return AddonProgram.installed(in: folder).first { $0.id == id }
+        }
+        let part = CMTimeRange(start: CMTime(value: 1, timescale: 1), duration: CMTime(value: 2, timescale: 1)), dest = dir.appendingPathComponent("selftest-addon.bin")
+        func run(_ a: Addon?) -> (Int64, String) {
+            try? fm.removeItem(at: dest)
+            guard let a else { return (-1, "not installed") }
+            let error: String = wait { do { try await AddonProgram.run(a, on: source, range: part, to: dest, in: folder) { _ in }; return "" } catch { return error.localizedDescription } }
+            return ((try? fm.attributesOfItem(atPath: dest.path))?[.size] as? Int64 ?? 0, error)
+        }
+        let copy = #"while [ "$1" != --output ]; do shift; done; cat > "$2""#
         var ok = true
-        for (rate, channels) in [(48_000, 2), (44_100, 1)] {
-            let frames = rate * 3
-            var pcm = [Float](repeating: 0, count: frames * channels)
-            for i in 0..<frames {
-                let t = Double(i) / Double(rate)
-                // A tone, and a warbling one with an envelope (closer to a voice).
-                let a = 0.4 * sin(2 * .pi * 1000 * t)
-                let b = 0.3 * sin(2 * .pi * (300 + 80 * sin(2 * .pi * 3 * t)) * t) * (0.5 + 0.5 * sin(2 * .pi * 2 * t))
-                if channels == 2 { pcm[2 * i] = Float(a); pcm[2 * i + 1] = Float(b) } else { pcm[i] = Float(a + b) }
-            }
-            let enc = MP3Encoder(sampleRate: rate, channels: channels)
-            var data = pcm.withUnsafeBufferPointer { enc.encode($0.baseAddress!, frames: frames) }
-            data.append(enc.finish())
-            let url = dir.appendingPathComponent("selftest-\(rate)-\(channels).mp3")
-            try? data.write(to: url)
-            guard let file = try? AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: true),
-                  let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
-                  (try? file.read(into: buf)) != nil, let out = buf.floatChannelData?[0] else {
-                print("FAIL mp3 \(rate) Hz × \(channels): Apple's decoder can't read it"); ok = false; continue
-            }
-            // Apple's decoder takes off its own delay, leaving the filterbank's 528 samples.
-            let delay = 528, n = frames - delay - 1152
-            var signal = 0.0, noise = 0.0
-            for i in 0..<n * channels {
-                let x = Double(pcm[i]), y = Double(out[i + delay * channels])
-                signal += x * x; noise += (x - y) * (x - y)
-            }
-            let snr = 10 * log10(signal / max(noise, 1e-20))
-            let decodedRate = Int(file.processingFormat.sampleRate), decodedChannels = Int(file.processingFormat.channelCount)
-            print("mp3 \(rate) Hz × \(channels): \(data.count) bytes, decodes to \(decodedRate) Hz × \(decodedChannels), SNR \(String(format: "%.1f", snr)) dB")
-            if decodedRate != rate || decodedChannels != channels || snr < 30 { print("FAIL mp3 quality"); ok = false }
-            try? FileManager.default.removeItem(at: url)
+        func check(_ good: Bool, _ what: String) { if !good { print("FAIL add-ons: \(what)"); ok = false } }
+        let frames = run(make("frames", #""input":"frames","extension":"bin","width":160,"fps":10"#, copy))
+        check(frames.0 == 160 * 90 * 4 * 20, "20 small pictures, got \(frames)")
+        let sound = run(make("sound", #""input":"sound","extension":"bin""#, copy))
+        check(abs(sound.0 - 48_000 * 2 * 8) < 48_000 / 10 * 8, "2 seconds of sound, got \(sound)")
+        let clip = run(make("clip", #""input":"clip","extension":"bin""#, #"echo progress 0.5; [ "$1 $3 $4 $5 $6" = "--clip --start 1.0 --end 3.0" ] && [ -f "$2" ] && echo ok > "$8""#))
+        check(clip.0 == 3, "a clip's path and times, got \(clip)")
+        check(run(make("broken", #""input":"frames","extension":"bin""#, "echo first >&2; echo Too dark. >&2; exit 1")) == (0, "Too dark."), "its own error message")
+        check(run(make("empty", #""input":"clip","extension":"bin""#, "true")).1.contains("didn't make"), "one that makes nothing")
+        check(run(make("short", #""input":"clip","extension":"bin","maxSeconds":1"#, copy)).1.contains("up to 1 seconds"), "a part that's too long")
+        check(make("bad", #""input":"clip","extension":"../x""#, copy) == nil, "an extension with a path in it")
+        check(make("part", #""feature":"keys""#, copy) == nil, "a part of Rewind has \"place\": \"settings\"")
+        check(((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).allSatisfy { !$0.hasPrefix(".addon-") }, "left its temporary files")
+        func listed(_ id: String, _ url: String) -> String {
+            #"{"id":"\#(id)","name":"N","version":"1.0.0","author":"a","description":"d","place":"trim","formats":["h264"],"mac":{"url":"\#(url)","sha256":"","size":1}}"#
         }
-        let sem = DispatchSemaphore(value: 0)
-        nonisolated(unsafe) var result: Result<URL, Error> = .failure(RewindError("didn't run"))
-        Task { do { result = .success(try await MP3Saver.write(source)) } catch { result = .failure(error) }; sem.signal() }
-        sem.wait()
-        switch result {
-        case .failure(let e): print("FAIL save as mp3: \(e)"); ok = false
-        case .success(let mp3):
-            let clip = AVURLAsset(url: source)
-            let sem2 = DispatchSemaphore(value: 0)
-            nonisolated(unsafe) var clipSeconds = 0.0
-            Task { clipSeconds = (try? await clip.load(.duration).seconds) ?? 0; sem2.signal() }
-            sem2.wait()
-            let file = try? AVAudioFile(forReading: mp3)
-            let seconds = file.map { Double($0.length) / $0.processingFormat.sampleRate } ?? 0
-            print("save as mp3 → \(mp3.lastPathComponent), \(String(format: "%.2f", seconds)) s (clip \(String(format: "%.2f", clipSeconds)) s)")
-            if mp3.pathExtension != "mp3" || abs(seconds - clipSeconds) > 0.2 { print("FAIL save as mp3 length"); ok = false }
-            try? FileManager.default.removeItem(at: mp3)
-        }
+        let good = "https://github.com/browneie/rewind-addons/releases/download/"
+        let list = "{\"blur\":{},\"addons\":[" + [listed("fine", good + "a.zip"), listed("../up", good + "a.zip"), listed("away", "https://example.com/a.zip"), listed("dots", good + "../../../x/a.zip")].joined(separator: ",") + "]}"
+        check((try? AddonProgram.listed(in: Data(list.utf8)))?.map(\.id) == ["fine"], "the list")
+        try? fm.removeItem(at: dest)
+        print("add-ons: \(ok ? "ok" : "failed")")
         return ok
     }
 
     /// Re-encoding the recording to H.264 and HEVC at low, middle and top quality: every file intact and
     /// full length. (The synthetic frames are too plain to compare sizes; that was checked on real clips.)
     private static func testConvert(_ source: URL) -> Bool {
-        guard ExportFormat.choices(converter: true, gif: true) == [.original, .h264, .hevc, .gif], ExportFormat.choices(converter: false, gif: true) == [.original, .gif],
-              ExportFormat.choices(converter: true, gif: false) == [.original, .h264, .hevc] else { print("FAIL convert: choices"); return false }
         var ok = true
         for format in [ExportFormat.h264, .hevc] {
             for q in [0, 65, 100] {

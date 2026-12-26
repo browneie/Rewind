@@ -2,7 +2,7 @@ import AVFoundation
 
 /// What Trim saves: the original stream (no re-encode) or a new encode in another codec.
 enum ExportFormat: String, CaseIterable, Identifiable {
-    case original, h264, hevc, gif
+    case original, h264, hevc
     var id: String { rawValue }
 
     var label: String {
@@ -10,21 +10,15 @@ enum ExportFormat: String, CaseIterable, Identifiable {
         case .original: "Original"
         case .h264: "H.264"
         case .hevc: "HEVC"
-        case .gif: "GIF"
         }
     }
 
     var codecType: AVVideoCodecType? {
         switch self {
-        case .original, .gif: nil
+        case .original: nil
         case .h264: .h264
         case .hevc: .hevc
         }
-    }
-
-    /// What Trim's "Save as" offers, with the Clip converter and Save as GIF add-ons on or off.
-    static func choices(converter: Bool, gif: Bool) -> [ExportFormat] {
-        allCases.filter { $0 == .original || ($0 == .gif ? gif : converter) }
     }
 }
 

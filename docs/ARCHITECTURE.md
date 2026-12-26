@@ -36,8 +36,8 @@ File names are the same in both apps unless shown.
 | Encoding | `VideoEncoder` | VideoToolbox / Media Foundation |
 | Files | `Writers`; Windows: `Mp4Muxer.cs`, `Mp4Reader.cs`, `Av1.cs` | writing clips and recordings; Windows has its own MP4 code |
 | Clips | `Clips`, `ClipTags`, `Cleanup`, `Storage`, `Backup` | the list, notes on files, old clips, Free up space, copies of favourites |
-| Editing | `ClipConverter`, `Sound.swift`, `GifMaker.swift`, `SaveFrame.swift`, `SaveMP3.swift` / `Pictures.cs`, `SaveMp3.cs` | convert, mix sounds, GIF, frame, MP3 |
-| | `MP3Encoder`, `MP3Tables` | the MP3 encoder, the same in both |
+| Editing | `ClipConverter`, `Sound.swift`, `SaveFrame.swift` / `Pictures.cs` | convert, mix sounds, save a frame |
+| Add-ons | `Addons` | the list from `browneie/rewind-addons`, installing, and running them as separate programs that get a clip, its pictures or its sound |
 | Sharing | `Share`, `DragOut`, `PhoneServer` | copying at a size limit, dragging out, the phone page |
 | Motion blur | `Blur` | running f0e's blur, a separate program, on the part you trim |
 | Blur presets | `BlurPreset` | f0e blur's settings, presets of them, reading and writing its config files |
@@ -101,6 +101,7 @@ These must stay the same in both apps. The phone page, your existing clips and y
 |---|---|
 | File names | `<Replay, Recording, Screenshot or the app> yyyy-MM-dd at HH.mm.ss`, then ` (2)` if taken |
 | Copies | ` (trimmed)`, ` (GIF)` and so on after the name, in the same folder |
+| Add-ons | `addon.json`, what a program is started with and what it reads. `CONTRIBUTING.md` in `browneie/rewind-addons` is the description others build on |
 | Notes on a clip | `game`, `kind`, `shrunk`, `favorite`, `inputs`, `span`, `marks`, `backup`. Mac: file attributes named `local.rewind.<note>`. Windows: NTFS streams named `rewind.<note>` |
 | `kind` | `replay`, `recording`, `screenshot` or `app`. Set when a clip is renamed, so having one means "renamed" |
 | `inputs` | `<milliseconds since the last change>.<keys held>` in base 36; the keys' order is in `InputLog` |

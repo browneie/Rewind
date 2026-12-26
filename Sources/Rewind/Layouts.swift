@@ -88,7 +88,7 @@ struct ConsoleLayout: View {
     @ObservedObject private var preview = ClipPreview.shared
     @ObservedObject private var state = OverlayState.shared
     @ObservedObject private var sharer = ClipSharer.shared
-    @ObservedObject private var mp3 = MP3Saver.shared
+    @ObservedObject private var addons = AddonStore.shared
 
     static let bg = Color(hex: 0x0F100F), line = Color(hex: 0x2A2B29), faint = Color(hex: 0x1F201E)
     static let dim = Color(hex: 0x7D7E79), soft = Color(hex: 0xB5B6B1)
@@ -189,9 +189,10 @@ struct ConsoleLayout: View {
                                 .disabled(busy).opacity(busy ? 0.4 : 1)
                         }
                         TextButton(title: sharer.buttonTitle(for: item.url), color: Self.soft) { sharer.copy(item.url) }
-                        if item.isVideo, s.saveMP3 {
-                            TextButton(title: mp3.buttonTitle(for: item.url), color: Self.soft) { mp3.save(item.url) }
-                                .help("Save the clip's sound as an MP3, next to it")
+                        if item.isVideo {
+                            ForEach(addons.clipAddons) { a in
+                                TextButton(title: addons.title(a, for: item.url), color: Self.soft) { addons.run(a, on: item.url) }.help(a.description)
+                            }
                         }
                         if item.isVideo {
                             TextButton(title: "Save frame", color: Self.soft) { preview.saveFrame() }.help("Save this frame as a picture")
@@ -374,7 +375,7 @@ struct SidebarLayout: View {
     @ObservedObject private var preview = ClipPreview.shared
     @ObservedObject private var state = OverlayState.shared
     @ObservedObject private var sharer = ClipSharer.shared
-    @ObservedObject private var mp3 = MP3Saver.shared
+    @ObservedObject private var addons = AddonStore.shared
 
     fileprivate struct Palette {
         let bg, text, muted, line, rowLine, wash: Color
@@ -448,9 +449,10 @@ struct SidebarLayout: View {
                                 .disabled(preview.isSavingTrim)
                         }
                         TextButton(title: sharer.buttonTitle(for: item.url), color: p.muted, underline: true) { sharer.copy(item.url) }
-                        if item.isVideo, s.saveMP3 {
-                            TextButton(title: mp3.buttonTitle(for: item.url), color: p.muted, underline: true) { mp3.save(item.url) }
-                                .help("Save the clip's sound as an MP3, next to it")
+                        if item.isVideo {
+                            ForEach(addons.clipAddons) { a in
+                                TextButton(title: addons.title(a, for: item.url), color: p.muted, underline: true) { addons.run(a, on: item.url) }.help(a.description)
+                            }
                         }
                         if item.isVideo {
                             TextButton(title: "Save frame", color: p.muted, underline: true) { preview.saveFrame() }.help("Save this frame as a picture")
@@ -760,7 +762,7 @@ struct TextLayout: View {
     @ObservedObject private var preview = ClipPreview.shared
     @ObservedObject private var state = OverlayState.shared
     @ObservedObject private var sharer = ClipSharer.shared
-    @ObservedObject private var mp3 = MP3Saver.shared
+    @ObservedObject private var addons = AddonStore.shared
 
     private let edge = Theme.s(38), menuWidth = Theme.s(230), gap = Theme.s(28), fade = Theme.s(270)
     private let style = SettingsStyle(text: .white, muted: .white.opacity(0.6), value: .white.opacity(0.8), line: .white.opacity(0.2),
@@ -934,9 +936,10 @@ struct TextLayout: View {
                             .disabled(preview.isSavingTrim)
                     }
                     TextButton(title: sharer.buttonTitle(for: item.url), color: .white) { sharer.copy(item.url) }
-                    if item.isVideo, s.saveMP3 {
-                        TextButton(title: mp3.buttonTitle(for: item.url), color: .white) { mp3.save(item.url) }
-                            .help("Save the clip's sound as an MP3, next to it")
+                    if item.isVideo {
+                        ForEach(addons.clipAddons) { a in
+                            TextButton(title: addons.title(a, for: item.url), color: .white) { addons.run(a, on: item.url) }.help(a.description)
+                        }
                     }
                     if item.isVideo {
                         TextButton(title: "Save frame", color: .white) { preview.saveFrame() }.help("Save this frame as a picture")

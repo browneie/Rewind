@@ -659,9 +659,9 @@ sealed class ClipPane : StackPanel
         Loaded += (_, _) =>
         {
             ClipSharer.Changed -= RefreshChrome; ClipSharer.Changed += RefreshChrome;
-            MP3Saver.Changed -= RefreshChrome; MP3Saver.Changed += RefreshChrome;
+            AddonStore.Changed -= RefreshChrome; AddonStore.Changed += RefreshChrome;
         };
-        Unloaded += (_, _) => { ClipSharer.Changed -= RefreshChrome; MP3Saver.Changed -= RefreshChrome; };
+        Unloaded += (_, _) => { ClipSharer.Changed -= RefreshChrome; AddonStore.Changed -= RefreshChrome; };
         OnLibrary();
     }
 
@@ -796,10 +796,9 @@ sealed class ClipPane : StackPanel
             actions.Children.Add(new Chip(ClipSharer.IsBusy(item.FilePath) ? $"{(int)(ClipSharer.Progress * 100)}%" : null, Sym.Copy,
                     () => ClipSharer.Copy(item.FilePath))
                 { ToolTip = "Copy to paste into Discord or anywhere", Margin = new Thickness(Theme.S(8), 0, 0, 0) });
-            if (item.IsVideo && Settings.Shared.SaveMp3)
-                actions.Children.Add(new Chip(MP3Saver.IsBusy(item.FilePath) ? $"{(int)(MP3Saver.Progress * 100)}%" : null, Sym.Music,
-                        () => MP3Saver.Save(item.FilePath))
-                    { ToolTip = "Save as MP3: the clip's sound, next to it", Margin = new Thickness(Theme.S(8), 0, 0, 0) });
+            foreach (var a in item.IsVideo ? AddonStore.ClipAddons : Array.Empty<Addon>())
+                actions.Children.Add(new Chip(AddonStore.Percent(a, item.FilePath), a.Symbol, () => AddonStore.Run(a, item.FilePath))
+                    { ToolTip = $"{a.Label}: {a.Description}", Margin = new Thickness(Theme.S(8), 0, 0, 0) });
             if (item.IsVideo)
                 actions.Children.Add(new Chip(null, Sym.Camera, view.SaveFrame) { ToolTip = "Save this frame as a picture", Margin = new Thickness(Theme.S(8), 0, 0, 0) });
             actions.Children.Add(new Chip(null, Star(item), () => ClipLibrary.ToggleFavorite(item)) { ToolTip = StarTip(item), Margin = new Thickness(Theme.S(8), 0, 0, 0) });
@@ -912,9 +911,8 @@ sealed class ClipPane : StackPanel
         }
         list.Add(new TextLink(ClipSharer.ButtonTitle(item.FilePath), brush, 13, () => ClipSharer.Copy(item.FilePath), underline,
             "Copy to paste into Discord or anywhere"));
-        if (item.IsVideo && Settings.Shared.SaveMp3)
-            list.Add(new TextLink(MP3Saver.ButtonTitle(item.FilePath), brush, 13, () => MP3Saver.Save(item.FilePath), underline,
-                "Save the clip's sound as an MP3, next to it"));
+        foreach (var a in item.IsVideo ? AddonStore.ClipAddons : Array.Empty<Addon>())
+            list.Add(new TextLink(AddonStore.Title(a, item.FilePath), brush, 13, () => AddonStore.Run(a, item.FilePath), underline, a.Description));
         if (item.IsVideo && view != null) list.Add(new TextLink("Save frame", brush, 13, view.SaveFrame, underline, "Save this frame as a picture"));
         list.Add(new TextLink(ClipLibrary.Favorites.Contains(item.FilePath) ? "★ Favourite" : "☆ Favourite", brush, 13, () => ClipLibrary.ToggleFavorite(item), underline, StarTip(item)));
         list.Add(new TextLink("Rename", brush, 13, BeginRename, underline) { IsEnabled = !IsBusy });
@@ -976,9 +974,8 @@ sealed class ClipPane : StackPanel
             }
             right.Children.Add(Square(ClipSharer.IsBusy(item.FilePath) ? $"{(int)(ClipSharer.Progress * 100)}%" : null, Sym.Copy,
                 () => ClipSharer.Copy(item.FilePath), "Copy to paste into Discord or anywhere"));
-            if (item.IsVideo && Settings.Shared.SaveMp3)
-                right.Children.Add(Square(MP3Saver.IsBusy(item.FilePath) ? $"{(int)(MP3Saver.Progress * 100)}%" : null, Sym.Music,
-                    () => MP3Saver.Save(item.FilePath), "Save as MP3: the clip's sound, next to it"));
+            foreach (var a in item.IsVideo ? AddonStore.ClipAddons : Array.Empty<Addon>())
+                right.Children.Add(Square(AddonStore.Percent(a, item.FilePath), a.Symbol, () => AddonStore.Run(a, item.FilePath), $"{a.Label}: {a.Description}"));
             if (item.IsVideo) right.Children.Add(Square(null, Sym.Camera, view.SaveFrame, "Save this frame as a picture"));
             right.Children.Add(Square(null, Star(item), () => ClipLibrary.ToggleFavorite(item), StarTip(item)));
             right.Children.Add(Square(null, Sym.Rename, BeginRename, "Rename"));
@@ -1465,7 +1462,7 @@ sealed class ClipView : StackPanel
     void UpdateConfirm()
     {
         if (confirmButton == null) return;
-        confirmButton.Label = Settings.Shared.ExportFormat switch { ExportFormat.Original => "Trim", ExportFormat.Gif => "Save GIF", _ => "Convert" };
+        confirmButton.Label = Settings.Shared.ExportAddon is { } a ? "Save " + a.Label : Settings.Shared.ExportFormat == ExportFormat.Original ? "Trim" : "Convert";
         PreviewSounds();
     }
 
@@ -1631,12 +1628,13 @@ sealed class ClipView : StackPanel
         double start = timeline.TrimStart, end = timeline.TrimEnd, duration = timeline.Duration;
         var s = Settings.Shared;
         var format = s.ExportFormat;
+        var addon = s.ExportAddon;
         int quality = s.ExportQuality;
         int[]? audio = saveAs!.AudioChoice;
         var volumes = saveAs.Volumes;
-        var keys = saveAs.DrawKeys && format != ExportFormat.Gif && inputs != null ? new InputOverlay(inputs, s.InputKeys, s.InputPlace) : null;
-        var blur = s.Blur && SaveAsRow.AddBlur && F0eBlur.Installed && format != ExportFormat.Gif ? s.BlurNow : null;
-        string doing = format == ExportFormat.Gif ? "Making the GIF" : blur != null ? "Blurring" : keys != null ? "Drawing your keys" : $"Converting to {format.Label()}";
+        var keys = saveAs.DrawKeys && addon == null && inputs != null ? new InputOverlay(inputs, s.InputKeys, s.InputPlace) : null;
+        var blur = s.Blur && SaveAsRow.AddBlur && F0eBlur.Installed && addon == null ? s.BlurNow : null;
+        string doing = addon != null ? addon.Name : blur != null ? "Blurring" : keys != null ? "Drawing your keys" : $"Converting to {format.Label()}";
         bool sound = audio is not { Length: 0 };
         string with = audio is { Length: > 0 } ? " with " + saveAs.ChosenNames : sound ? "" : " without sound";
         CancelTrim();
@@ -1644,7 +1642,7 @@ sealed class ClipView : StackPanel
         var source = Item.FilePath;
         long before = 0;
         try { before = new FileInfo(source).Length; } catch { }
-        if (format != ExportFormat.Original || keys != null || blur != null)
+        if (addon != null || format != ExportFormat.Original || keys != null || blur != null)
         {
             saveAs!.ShowProgress(doing, 0);
             saveAs.Visibility = Visibility.Visible;
@@ -1652,13 +1650,12 @@ sealed class ClipView : StackPanel
         changed();
         try
         {
-            if (format == ExportFormat.Gif)
+            if (addon != null)
             {
-                var gif = ClipTrimmer.OutputPath(source, "GIF", ".gif");
-                await Task.Run(() => GifMaker.Make(source, start, end, gif, pr => Dispatcher.BeginInvoke(() => saveAs?.ShowProgress(doing, pr))));
-                bool copied = ClipSharer.Put(gif);
-                Toast.Show(copied ? "GIF saved and copied" : "GIF saved", $"{Controller.SizeText(new FileInfo(gif).Length)} · {(copied ? "paste it into Discord, or find it" : "it's")} next to the clip",
-                    Sym.Film, Theme.Accent, duration: 6, button: ("Show in Explorer", () => { OverlayController.Hide(); Controller.Reveal(gif); }));
+                var dest = ClipTrimmer.OutputPath(source, addon.Label, "." + addon.Extension);
+                await Task.Run(() => AddonProgram.Run(addon, source, start, end, dest, pr => Dispatcher.BeginInvoke(() => saveAs?.ShowProgress(doing, pr))));
+                AddonStore.Saved(addon, dest);
+                ClipLibrary.Refresh();
                 Finish();
             }
             else if (format == ExportFormat.Original && keys == null && blur == null)
@@ -1701,8 +1698,8 @@ sealed class ClipView : StackPanel
         }
         catch (Exception e)
         {
-            Log.Error(format == ExportFormat.Original ? "trim" : "convert", e);
-            Toast.Error(format switch { ExportFormat.Original => "Couldn't trim the clip", ExportFormat.Gif => "Couldn't save the GIF", _ => "Couldn't convert the clip" }, e);
+            Log.Error(addon != null ? "add-on " + addon.Id : format == ExportFormat.Original ? "trim" : "convert", e);
+            Toast.Error(addon != null ? $"{addon.Name} didn't work" : format == ExportFormat.Original ? "Couldn't trim the clip" : "Couldn't convert the clip", e);
             Finish();
         }
 
@@ -1925,27 +1922,27 @@ sealed class SaveAsRow : StackPanel
     public void ShowChoices()
     {
         choices.Visibility = note.Visibility = Visibility.Visible;
-        bool gif = s.ExportFormat == ExportFormat.Gif; // no sound, no keys
-        soundRow.Visibility = volumeRows.Visibility = sounds.Count == 0 || gif ? Visibility.Collapsed : Visibility.Visible;
-        keysRow.Visibility = hasKeys && !gif ? Visibility.Visible : Visibility.Collapsed;
+        var addon = s.ExportAddon; // it gets the clip as it is
+        soundRow.Visibility = volumeRows.Visibility = sounds.Count == 0 || addon != null ? Visibility.Collapsed : Visibility.Visible;
+        keysRow.Visibility = hasKeys && addon == null ? Visibility.Visible : Visibility.Collapsed;
         progress.Visibility = Visibility.Collapsed;
         formats.Children.Clear();
-        foreach (var f in s.ExportFormats)
+        foreach (var f in AddonStore.Formats)
         {
             var choice = f;
-            Pill(formats, f.Label(), s.ExportFormat == f, f == ExportFormat.Original ? "Keep the original video, no re-encoding"
-                : f == ExportFormat.Gif ? "A short, silent loop"
+            Pill(formats, f.Label(), addon == null && s.ExportFormat == f, f == ExportFormat.Original ? "Keep the original video, no re-encoding"
                 : f == ExportFormat.Av1 && !VideoEncoder.HasHardwareEncoder(VideoCodec.Av1) ? "This PC can't encode AV1. " + ClipConverter.Av1Needs
                 : $"Re-encode as {f.Label()}", () => s.ExportFormat = choice);
         }
+        foreach (var a in AddonStore.TrimAddons) Pill(formats, a.Label, addon == a, a.Description, () => s.ExportAddon = a);
         keysRow.Children.Clear();
         keysRow.Children.Add(RowLabel("Keys"));
         Pill(keysRow, "Show keys and clicks", DrawKeys, "Draws the keys and mouse buttons you pressed on the saved clip", () => DrawKeys = !DrawKeys);
-        blurRow.Visibility = s.Blur && !gif ? Visibility.Visible : Visibility.Collapsed;
+        blurRow.Visibility = s.Blur && addon == null ? Visibility.Visible : Visibility.Collapsed;
         blurRow.Children.Clear();
         blurRow.Children.Add(RowLabel("Blur"));
         Pill(blurRow, "Motion blur", AddBlur, "Blurs what moves in the saved clip. Change its presets in Settings, Add-ons", () => AddBlur = !AddBlur);
-        if (s.Blur && AddBlur && !gif)
+        if (s.Blur && AddBlur)
             foreach (var preset in s.BlurPresets)
                 Pill(blurRow, preset.Name, s.BlurNow == preset, "Use this blur preset", () => s.PickBlur(preset.Name));
 
@@ -1963,13 +1960,13 @@ sealed class SaveAsRow : StackPanel
             pill.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); ShowChoices(); changed(); };
             row.Children.Add(pill);
         }
-        bool convert = s.ExportFormat.Codec() != null;
+        bool convert = addon == null && s.ExportFormat.Codec() != null;
         qualityRow.Visibility = convert ? Visibility.Visible : Visibility.Collapsed;
         slider.Value = s.ExportQuality;
         ShowWord();
-        note.Text = s.ExportFormat == ExportFormat.Av1 && !VideoEncoder.HasHardwareEncoder(VideoCodec.Av1)
+        note.Text = addon != null ? $"Drag the handles around {(addon.MaxSeconds is { } most ? $"up to {most:0} seconds" : "the part you want")}, then click Save {addon.Label}. The original is kept."
+            : s.ExportFormat == ExportFormat.Av1 && !VideoEncoder.HasHardwareEncoder(VideoCodec.Av1)
             ? "This PC's graphics card can't encode AV1, so converting will fail. " + ClipConverter.Av1Needs
-            : gif ? $"Drag the handles around up to {GifMaker.MaxSeconds:0} seconds, then click Save GIF. GIFs have no sound; the original is kept."
             : s.Blur && AddBlur && !F0eBlur.Installed ? "Blur needs f0e blur, which isn't installed yet. Get it in Settings, Add-ons. Until then clips are saved without blur."
             : s.Blur && AddBlur ? "Drag the handles, then click Trim. Blurring takes a while, often much longer than the clip itself; the original is kept."
             : DrawKeys && !convert ? "Drag the handles, then click Trim. Drawing the keys re-encodes the video at its own quality; the original is kept."

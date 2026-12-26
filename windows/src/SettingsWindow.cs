@@ -41,7 +41,7 @@ static class SettingsPages
             SettingsPage.Saving => s.AutoCleanup ? $"{s.CleanupDays} days" : "Keep all",
             SettingsPage.Overlay => s.OverlayLayout.Name(),
             SettingsPage.Hotkeys => s.Hotkey(HotkeyAction.ToggleOverlay) is { IsSet: true } h ? h.Display : "—",
-            SettingsPage.Addons => $"{new[] { s.Blur, s.RecordInputs, s.PhoneAccess, s.SessionRecap, s.SaveGif, s.SaveMp3, s.ClipConverter, s.GameCapture && ObsGameCapture.Available }.Count(on => on)} on",
+            SettingsPage.Addons => $"{(s.Blur ? 1 : 0) + AddonStore.Installed.Count} on",
             _ => "v" + Updater.CurrentVersion,
         };
     }
@@ -502,18 +502,11 @@ sealed class SettingsContent : StackPanel
             "Hotkeys work while a game has focus. If one is taken by another app (the NVIDIA or AMD overlay uses some of the same keys), pick a different one."));
 
         current = SettingsPage.Addons;
-        Section("Add-ons", new[]
-        {
-            Toggle("Session recap (when a game closes, offer its new clips to keep or delete)", s.SessionRecap, v => s.SessionRecap = v),
-            Toggle($"Save as GIF (in Trim, for up to {GifMaker.MaxSeconds:0} seconds)", s.SaveGif, v => s.SaveGif = v),
-            Toggle("Save as MP3", s.SaveMp3, v => s.SaveMp3 = v),
-            Toggle("Clip converter (H.264, HEVC and AV1 in Trim)", s.ClipConverter, v => s.ClipConverter = v),
-        }, Footer("Extras you can turn off to keep the overlay simple. Clips you already made with them stay."));
-
+        BuildAddonsSection();
         BuildBlurSection();
-        BuildInputsSection();
-        BuildPhoneSection();
-        BuildGameCaptureSection();
+        if (AddonStore.Has("keys")) BuildInputsSection();
+        if (AddonStore.Has("phone")) BuildPhoneSection();
+        if (AddonStore.Has("obs")) BuildGameCaptureSection();
 
         current = SettingsPage.General;
         capturingNow = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxWidth = 300, TextAlignment = TextAlignment.Right };
@@ -622,6 +615,46 @@ sealed class SettingsContent : StackPanel
             return false;
         }
         finally { installing = null; Refresh(); }
+    }
+
+    /// The ones from rewind-addons that are installed, and the ones that aren't.
+    void BuildAddonsSection()
+    {
+        if (!pages.Contains(SettingsPage.Addons)) return;
+        var list = new StackPanel();
+        var footer = Footer("");
+        string Parts() => string.Join(" ", AddonStore.Installed.Select(a => a.Feature));
+        var parts = Parts();
+        void Fill()
+        {
+            if (Parts() != parts) { parts = Parts(); Build(); Refresh(); return; } // one with settings of its own came or went
+            list.Children.Clear();
+            Button Get(string label, Addon a)
+            {
+                var b = new Button { Content = AddonStore.Installing == a.Id ? "Installing…" : label, IsEnabled = AddonStore.Installing == null };
+                b.Click += async (_, _) => await AddonStore.Install(a);
+                return b;
+            }
+            void Add(Addon a, params Button[] buttons)
+            {
+                var side = new StackPanel { Orientation = Orientation.Horizontal };
+                foreach (var b in buttons) { b.Margin = new Thickness(6, 0, 0, 0); side.Children.Add(b); }
+                var by = a.Author == "browneie" ? a.Description : $"{a.Description} By {a.Author}.";
+                list.Children.Add(Row(new TextBlock { Text = $"{a.Name}\n{by}", TextWrapping = TextWrapping.Wrap, MaxWidth = 300, VerticalAlignment = VerticalAlignment.Center }, side));
+            }
+            foreach (var a in AddonStore.Installed)
+            {
+                var remove = new Button { Content = "Remove" };
+                remove.Click += (_, _) => AddonStore.Remove(a);
+                Add(a, AddonStore.Update(a) is { } newer ? new[] { Get("Update", newer), remove } : new[] { remove });
+            }
+            foreach (var a in AddonStore.Missing) Add(a, Get("Install", a));
+            footer.Text = (AddonStore.Problem is { } p ? p + " " : "") + "Add-ons are small programs that can do anything on your PC that Rewind can. Each one is checked before it's listed, and anyone can make one: github.com/browneie/rewind-addons";
+        }
+        list.Loaded += async (_, _) => { AddonStore.Changed -= Fill; AddonStore.Changed += Fill; Fill(); await AddonStore.Refresh(); };
+        list.Unloaded += (_, _) => AddonStore.Changed -= Fill;
+        Fill();
+        Section("Add-ons", new FrameworkElement[] { list }, footer);
     }
 
     /// Motion blur: the switch, then f0e blur's download or its settings.

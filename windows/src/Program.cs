@@ -5,6 +5,8 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        // --addon <run.dll> …: an add-on, in a process of its own.
+        if (args.Length > 1 && args[0] == "--addon") return AddonProgram.Host(Path.GetFullPath(args[1]), args[2..]);
         int inspect = Array.IndexOf(args, "--inspect");
         if (inspect >= 0 && args.Length > inspect + 1)
         {

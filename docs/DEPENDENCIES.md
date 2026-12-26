@@ -6,8 +6,6 @@ Rewind relies on as little as possible. That keeps it small and leaves few place
 
 No packages. Only what comes with macOS: ScreenCaptureKit, VideoToolbox, AVFoundation, Core Audio, SwiftUI and AppKit, Carbon (hotkeys only), Network (phone page) and Security (checking updates).
 
-macOS has no MP3 encoder, so Rewind has its own small one.
-
 ## Windows
 
 | Package | Version | For |
@@ -27,6 +25,8 @@ The user can also let Rewind install OBS Studio, with winget.
 
 **f0e's blur** 2.45 (GPL-3.0), for motion blur in Trim. Rewind downloads the official release when the user asks, checks its SHA-256, and runs it as a separate program. Nothing of it is in Rewind. The version Rewind knows is in `BlurRelease` (`Blur.swift`, `Blur.cs`). Newer ones are listed in `addons.json` in `browneie/rewind-addons`, which Rewind reads when it installs blur and with its own update check. To offer a newer version, try it with both apps, then change its version, addresses and checksums there.
 
+**Add-ons** from `browneie/rewind-addons`, only the ones the user installs. They're programs of their own, checked against the SHA-256 in that repository's `addons.json`.
+
 ## Building and releasing
 
 | | For |
@@ -36,7 +36,7 @@ The user can also let Rewind install OBS Studio, with winget.
 
 ## Services
 
-- **`browneie/rewind-addons` and f0e/blur's releases on GitHub**, only when the user installs f0e's blur. blur itself also looks for its own updates when it runs.
+- **`browneie/rewind-addons` and f0e/blur's releases on GitHub**, when the user opens Settings → Add-ons, installs an add-on, or has one and Rewind checks for updates. blur itself also looks for its own updates when it runs.
 - **GitHub's releases API**, to check for updates. It can be turned off in Settings. The Windows app can also read the releases page when the API doesn't answer.
 
 ## Adding or updating one

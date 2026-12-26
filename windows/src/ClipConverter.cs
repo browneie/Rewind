@@ -20,10 +20,6 @@ static class ClipConverter
 
     public static string Word(int quality) => QualityWords.LastOrDefault(w => quality >= w.At).Word ?? QualityWords[0].Word;
 
-    /// What Trim's "Save as" offers, with the Clip converter and Save as GIF add-ons on or off. AV1 needs a graphics card that can encode it.
-    public static IEnumerable<ExportFormat> Formats(bool converter, bool gif) =>
-        Enum.GetValues<ExportFormat>().Where(f => f == ExportFormat.Original || (f == ExportFormat.Gif ? gif : converter));
-
     public const string Av1Needs = "AV1 needs a graphics card that can encode it (NVIDIA RTX 40 series, AMD Radeon RX 7000, Intel Arc or newer).";
 
     /// Bits a codec needs for the same picture, relative to H.264.

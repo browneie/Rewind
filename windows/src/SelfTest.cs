@@ -22,10 +22,9 @@ static class SelfTest
         ok &= TestRename(dir);
         ok &= TestInputs();
         ok &= TestPhone(dir);
-        ok &= TestGif();
-        ok &= TestFormats();
         ok &= TestBlurRules();
         ok &= TestRecorders();
+        ok &= TestAddons(dir);
         ok &= TestHdr();
         ok &= TestBackdrop();
         ok &= TestWhatsNew();
@@ -236,10 +235,8 @@ static class SelfTest
         ok &= TestCleanup(dir);
         ok &= TestGames(dir);
         ok &= TestRename(dir);
-        ok &= TestMp3(dir);
         ok &= TestInputs();
         ok &= TestPhone(dir);
-        ok &= TestGif();
         Console.WriteLine(ok ? "selftest passed" : "selftest FAILED");
         return ok ? 0 : 1;
     }
@@ -310,16 +307,6 @@ static class SelfTest
         return ok;
     }
 
-    /// The parts of a still GIF are found where they are.
-    static bool TestGif()
-    {
-        var gif = new byte[] { 0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0, 1, 2, 3, 4, 5, 6, 0x21, 0xF9, 4, 0, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B };
-        var (table, bits, image) = GifMaker.Parse(gif);
-        bool ok = table.SequenceEqual(new byte[] { 1, 2, 3, 4, 5, 6 }) && bits == 0 && image.SequenceEqual(new byte[] { 2, 2, 0x44, 1, 0 });
-        if (!ok) Console.WriteLine("FAIL gif parts");
-        return ok;
-    }
-
     /// Save frame, Save as GIF, and keys drawn on a clip.
     static bool TestPictures(string clip)
     {
@@ -332,15 +319,6 @@ static class SelfTest
             Console.WriteLine($"frame saved: {Path.GetFileName(png)}, {frame.PixelWidth}×{frame.PixelHeight}");
             if (frame.PixelWidth != v.Width || frame.PixelHeight != v.Height) { Console.WriteLine("FAIL save frame"); ok = false; }
             File.Delete(png);
-
-            var gif = ClipTrimmer.OutputPath(clip, "GIF", ".gif");
-            GifMaker.Make(clip, 1, 3, gif, _ => { });
-            int frames;
-            using (var s = File.OpenRead(gif))
-                frames = System.Windows.Media.Imaging.BitmapDecoder.Create(s, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad).Frames.Count;
-            Console.WriteLine($"gif: {frames} frames, {new FileInfo(gif).Length} bytes");
-            if (frames < 5) { Console.WriteLine("FAIL gif"); ok = false; }
-            File.Delete(gif);
 
             var keys = ClipTrimmer.OutputPath(clip, "keys");
             ClipConverter.Convert(clip, 0, 3, ExportFormat.H264, 100, keys, _ => { }, inputs: new InputOverlay(new InputTrack(new() { (0, InputKeys.W | InputKeys.Left) })));
@@ -370,75 +348,6 @@ static class SelfTest
                 if (x < w * 3 / 10 && y > h * 7 / 10) { corner += d; nc++; } else { rest += d; nr++; }
             }
         return (corner / nc, rest / nr);
-    }
-
-    /// The MP3 encoder: a tone and a warbling, swelling one (closer to a voice) decode, with Windows' own MP3
-    /// decoder, to what went in, in stereo at 48 kHz and in mono at 44.1 kHz.
-    static bool TestMp3(string dir)
-    {
-        bool ok = true;
-        foreach (var (rate, channels) in new[] { (48_000, 2), (44_100, 1) })
-        {
-            int frames = rate * 3;
-            var pcm = new float[frames * channels];
-            for (int i = 0; i < frames; i++)
-            {
-                double t = (double)i / rate;
-                double a = 0.4 * Math.Sin(2 * Math.PI * 1000 * t);
-                double b = 0.3 * Math.Sin(2 * Math.PI * (300 + 80 * Math.Sin(2 * Math.PI * 3 * t)) * t) * (0.5 + 0.5 * Math.Sin(2 * Math.PI * 2 * t));
-                if (channels == 2) { pcm[2 * i] = (float)a; pcm[2 * i + 1] = (float)b; } else pcm[i] = (float)(a + b);
-            }
-            var enc = new MP3Encoder(rate, channels);
-            var path = Path.Combine(dir, $"selftest-{rate}-{channels}.mp3");
-            using (var f = File.Create(path))
-            {
-                var d = enc.Encode(pcm);
-                f.Write(d, 0, d.Length);
-                d = enc.Finish();
-                f.Write(d, 0, d.Length);
-            }
-            try
-            {
-                var (decoded, outRate, outChannels) = DecodeFloat(path);
-                // Find the decoder's delay, then compare. In all channels: the first is a plain tone, which matches itself every 48 samples.
-                int best = 0; double bestCorr = double.MinValue;
-                for (int delay = 0; delay < 2400; delay++)
-                {
-                    double corr = 0;
-                    for (int i = 0; i < rate / 2 * channels && i + delay * channels < decoded.Length; i++) corr += pcm[i] * decoded[i + delay * channels];
-                    if (corr > bestCorr) { bestCorr = corr; best = delay; }
-                }
-                double signal = 0, noise = 0;
-                int n = Math.Min(frames - 1152, decoded.Length / channels - best);
-                for (int i = 0; i < n * channels; i++)
-                {
-                    double x = pcm[i], y = decoded[i + best * channels];
-                    signal += x * x; noise += (x - y) * (x - y);
-                }
-                double snr = 10 * Math.Log10(signal / Math.Max(noise, 1e-20));
-                Console.WriteLine($"mp3 {rate} Hz × {channels}: decodes to {outRate} Hz × {outChannels}, delay {best}, SNR {snr:F1} dB");
-                if (outRate != rate || outChannels != channels || snr < 30) { Console.WriteLine("FAIL mp3 quality"); ok = false; }
-            }
-            catch (Exception e) { Console.WriteLine($"FAIL mp3 {rate} Hz × {channels}: Windows can't decode it: {e.Message}"); ok = false; }
-            File.Delete(path);
-        }
-        return ok;
-    }
-
-    /// Save as MP3 turns a clip's sound into an MP3 of the same length, next to it.
-    static bool TestSaveMp3(string clip, double seconds)
-    {
-        try
-        {
-            var mp3 = MP3Saver.Write(clip);
-            var (decoded, rate, channels) = DecodeFloat(mp3);
-            double length = decoded.Length / (double)channels / rate;
-            Console.WriteLine($"save as mp3 → {Path.GetFileName(mp3)}, {length:F2} s");
-            File.Delete(mp3);
-            if (Path.GetExtension(mp3) != ".mp3" || length < seconds - 0.6) { Console.WriteLine("FAIL save as mp3 length"); return false; }
-            return true;
-        }
-        catch (Exception e) { Console.WriteLine("FAIL save as mp3: " + e.Message); return false; }
     }
 
     static (float[] Samples, int Rate, int Channels) DecodeFloat(string path)
@@ -594,7 +503,6 @@ static class SelfTest
             ok &= TestConvert(recSep, audioTracks: 2);
             ok &= TestShare(recSep, audioTracks: 2);
             ok &= TestShrink(recMix);
-            ok &= TestSaveMp3(recSep, seconds);
             ok &= TestPictures(recSep);
         }
         return ok;
@@ -707,6 +615,31 @@ static class SelfTest
         return ok;
     }
 
+    /// A list or an addon.json can't name files outside the add-on's own folder, and what was picked can be gone.
+    /// (The Mac app's testAddons has the same examples.)
+    static bool TestAddons(string dir)
+    {
+        const string good = "https://github.com/browneie/rewind-addons/releases/download/";
+        static string One(string id, string url) => $"{{\"id\":\"{id}\",\"name\":\"N\",\"version\":\"1.0.0\",\"author\":\"a\",\"description\":\"d\",\"place\":\"trim\",\"formats\":[\"h264\"],\"windows\":{{\"url\":\"{url}\",\"sha256\":\"\",\"size\":1}}}}";
+        var listed = AddonProgram.Listed("{\"blur\":{},\"addons\":[" + string.Join(",", One("fine", good + "a.zip"), One("../up", good + "a.zip"), One("away", "https://example.com/a.zip"), One("dots", good + "../../../x/a.zip")) + "]}");
+        var folder = Path.Combine(dir, "selftest-addons");
+        if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        void Make(string id, string extension, string more = "")
+        {
+            Directory.CreateDirectory(Path.Combine(folder, id));
+            File.WriteAllText(Path.Combine(folder, id, "addon.json"), $"{{\"id\":\"{id}\",\"name\":\"N\",\"version\":\"1.0.0\",\"author\":\"a\",\"description\":\"d\",\"place\":\"trim\",\"button\":\"B\",\"input\":\"frames\",\"extension\":\"{extension}\"{more}}}");
+        }
+        Make("good", "gif", ",\"width\":480,\"fps\":14.2857,\"maxSeconds\":20,\"copy\":true");
+        Make("bad", "../x");
+        Make("tall", "gif", ",\"width\":1");
+        Make("part", "gif", ",\"feature\":\"keys\""); // a part of Rewind has "place": "settings"
+        var here = AddonProgram.Installed(folder);
+        Directory.Delete(folder, true);
+        bool ok = listed.Select(a => a.Id).SequenceEqual(new[] { "fine" }) && here.Select(a => a.Id).SequenceEqual(new[] { "good" }) && here[0] is { Fps: 14.2857, MaxSeconds: 20, Copy: true, Width: 480 };
+        Console.WriteLine($"{(ok ? "" : "FAIL ")}add-ons: {(ok ? "ok" : $"listed {string.Join(",", listed.Select(a => a.Id))}, here {string.Join(",", here)}")}");
+        return ok;
+    }
+
     /// Other recorders' settings, as those programs write them.
     static bool TestRecorders()
     {
@@ -730,14 +663,6 @@ static class SelfTest
                   Recorder.GameBar(From(new() { ["HistoricalBufferLength"] = 30, ["HistoricalBufferLengthUnit"] = 1 })).ReplaySeconds == 30 &&
                   Recorder.GameBar(From(new() { ["HistoricalBufferLength"] = 512, ["HistoricalBufferLengthUnit"] = 0 })).ReplaySeconds == null;
         Console.WriteLine($"{(ok ? "" : "FAIL ")}other recorders' settings: {(ok ? "ok" : $"wrong\n{nvidia} {Keys(nvidia)}\n{amd} {Keys(amd)}\n{simple} {Keys(simple)}\n{advanced}")}");
-        return ok;
-    }
-
-    static bool TestFormats()
-    {
-        string List(bool converter, bool gif) => string.Join(" ", ClipConverter.Formats(converter, gif));
-        bool ok = List(true, true) == "Original H264 Hevc Av1 Gif" && List(false, true) == "Original Gif" && List(true, false) == "Original H264 Hevc Av1";
-        Console.WriteLine($"{(ok ? "" : "FAIL ")}save as: {List(true, true)} | converter off: {List(false, true)} | GIF off: {List(true, false)}");
         return ok;
     }
 
