@@ -5,7 +5,8 @@ What changed for users, newest first. Full notes are on the [releases page](http
 ## Unreleased
 
 - A new overlay layout, **Text**: plain words down the left over a soft blur, without dimming the game. Settings, your clips and the player open in the middle. Pick it in Settings → Overlay.
-- With long replays on, turning Instant Replay off saves everything it recorded as one clip per unbroken stretch. The replays you saved along the way are highlighted under the player; click one to jump to it. Before, that footage was deleted.
+- With long replays on, turning Instant Replay off saves everything it recorded as one clip per unbroken stretch. The replays you saved along the way are highlighted under the player; click one to jump to it. Before, that footage was deleted. When there's nothing to save, Rewind now says why.
+- Long replays also count a game in a window when it has its own settings in Rewind or, on Windows, when Windows knows it as a game. Before, on Windows it had to fill the screen.
 - Settings has an **Add-ons** page, where you can turn off **Save as MP3** and the **Clip converter** (H.264 and HEVC in Trim) if you don't use them. On Windows, game capture through OBS Studio moved there from Capture.
 - After an update, the overlay shows what's new the first time you open it.
 - Windows: a new look for the installer, with everything on one page: tick **Start with Windows** or **Desktop shortcut** and click Install. It no longer asks for a folder.

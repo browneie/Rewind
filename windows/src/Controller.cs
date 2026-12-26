@@ -108,18 +108,25 @@ sealed class Controller
         var game = !on || settings.LongReplayEverything ? null : GameForLongReplay();
         // A game keeps the name it came with: some put the level in their window's title.
         if (game?.Key != longReplayGame?.Key) longReplayGame = game;
+        if (longReplayGame != null && !sawGame) { sawGame = true; Log.Info("long replay: a game is in front"); }
         Router.Replay.SetInGame(on && settings.LongReplayEverything ? "" : longReplayGame?.Name, Clock.Now);
     }
 
-    /// This decides what's written to the drive: the app picked in Settings, or with "Treat fullscreen apps as games" on,
-    /// one that fills the captured screen.
+    /// Whether long replays have seen a game since Instant Replay came on, and when that was.
+    bool sawGame;
+    DateTime replaySince;
+
+    /// This decides what's written to the drive: the app picked in Settings, or on the captured screen, one with its own
+    /// settings, one Windows lists as a game, or with "Treat fullscreen apps as games" on, one that fills the screen.
     (string Name, string Key)? GameForLongReplay()
     {
         if (ForegroundGame() is not { } g) return null;
         if (g.Key == settings.CaptureAppId) return g;
         var hwnd = Native.GetForegroundWindow();
-        return settings.FullscreenAppsAreGames && Native.FillsMonitor(hwnd)
-            && Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST) == Displays.Find(settings.DisplayId)?.Handle ? g : null;
+        if (Native.MonitorFromWindow(hwnd, Native.MONITOR_DEFAULTTONEAREST) != Displays.Find(settings.DisplayId)?.Handle) return null;
+        if (settings.Games.ContainsKey(g.Key) || settings.FullscreenAppsAreGames && Native.FillsMonitor(hwnd)) return g;
+        Native.GetWindowThreadProcessId(hwnd, out uint pid);
+        return Native.ProcessPath(pid) is { } path && WindowsGames.Contains(path) ? g : null;
     }
 
     /// Runs the key recorder only when it's wanted, and has it look only while a game is in front.
@@ -193,6 +200,8 @@ sealed class Controller
         if (ReplayActive) return;
         replayRetries = 0;
         EndSession();
+        sawGame = false;
+        replaySince = DateTime.UtcNow;
         BeginReplay();
     }
 
@@ -220,13 +229,21 @@ sealed class Controller
     {
         if (!ReplayActive) return;
         Router.BufferReplay = false;
-        double saving = EndSession();
+        double saving = EndSession(), on = (DateTime.UtcNow - replaySince).TotalSeconds;
         ReplayActive = false;
         UpdateLongReplay();
         Changed();
-        Toast.Show("Instant Replay is off", saving > 0 ? $"Saving the {Format.Duration(saving)} it recorded. You can keep playing." : null, Sym.ReplayOff, Theme.Gray);
+        bool more = on > settings.ReplaySeconds + 15;
+        Toast.Show("Instant Replay is off", SessionNote(saving, settings.LongReplay, sawGame || settings.LongReplayEverything, more), Sym.ReplayOff, Theme.Gray, duration: more ? 8 : 3.5);
+        Log.Info($"instant replay off after {on:F0}s: long replays {(settings.LongReplay ? "on" : "off")}, keeping {(settings.LongReplayEverything ? "everything" : sawGame ? "games, saw one" : "games, saw none")}, saving {saving:F0}s");
         Reconcile();
     }
+
+    /// What the notice says when Instant Replay goes off. `more`: it was on for longer than a replay is.
+    internal static string? SessionNote(double saving, bool longReplays, bool game, bool more) =>
+        !longReplays ? more ? "The whole session wasn't kept. To save it next time, turn on Long replays in Settings." : null
+        : more && !game ? (saving > 0 ? $"Saving the last {Format.Duration(saving)}. " : "") + "The rest wasn't kept, as no game was seen. In Settings, set Keep to Everything on screen."
+        : saving > 0 ? $"Saving the {Format.Duration(saving)} it recorded. You can keep playing." : null;
 
     /// The replays saved since Instant Replay came on, on the capture clock.
     ClipMarks savedReplays = new(new());

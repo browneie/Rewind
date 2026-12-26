@@ -137,7 +137,7 @@ extension InputRecorder {
     @MainActor static func isGameForLongReplay(_ app: NSRunningApplication?, fullscreen: Bool? = nil) -> Bool {
         guard let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return false }
         let s = Settings.shared
-        if AppTarget.key(for: app) == s.captureAppID { return true }
+        if AppTarget.key(for: app) == s.captureAppID || s.gameSettings[AppTarget.key(for: app)] != nil { return true }
         let category = app.bundleURL.flatMap { Bundle(url: $0) }?.infoDictionary?["LSApplicationCategoryType"] as? String
         return category?.contains("games") == true || (fullscreen ?? s.fullscreenAppsAreGames) && fillsScreen(app.processIdentifier, display: Displays.resolve(s.displayID))
     }

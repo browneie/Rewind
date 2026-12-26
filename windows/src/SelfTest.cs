@@ -17,6 +17,8 @@ static class SelfTest
         ok &= TestGames(dir);
         ok &= TestTwins(dir);
         ok &= TestMarks(dir);
+        ok &= TestSessionNote();
+        ok &= TestWindowsGames();
         ok &= TestRename(dir);
         ok &= TestInputs();
         ok &= TestPhone(dir);
@@ -804,6 +806,34 @@ static class SelfTest
         Console.WriteLine($"{(ok ? "" : "FAIL ")}highlights: {marks?.Text} -> {ClipTags.Get(to, ClipTags.Marks)}");
         foreach (var f in new[] { from, to }) File.Delete(f);
         return ok;
+    }
+
+    /// Turning Instant Replay off says why the whole session wasn't kept. (The Mac self-test has the same examples.)
+    static bool TestSessionNote()
+    {
+        bool ok = Controller.SessionNote(0, longReplays: false, game: false, more: false) == null
+            && Controller.SessionNote(0, false, false, more: true)?.Contains("turn on Long replays") == true
+            && Controller.SessionNote(60, true, game: false, more: true)?.StartsWith("Saving the last 1:00. The rest wasn't kept") == true
+            && Controller.SessionNote(0, true, game: false, more: true)?.StartsWith("The rest wasn't kept") == true
+            && Controller.SessionNote(600, true, game: true, more: true) == "Saving the 10:00 it recorded. You can keep playing."
+            && Controller.SessionNote(20, true, game: false, more: false) == "Saving the 20s it recorded. You can keep playing.";
+        Console.WriteLine($"{(ok ? "" : "FAIL ")}what turning Instant Replay off says: {(ok ? "ok" : "wrong")}");
+        return ok;
+    }
+
+    /// Only the exact program Windows lists counts as a game, in a list of the test's own.
+    static bool TestWindowsGames()
+    {
+        const string store = @"Software\RewindSelfTest";
+        try
+        {
+            using (var game = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(store + @"\1")) game.SetValue("MatchedExeFullPath", @"C:\Games\java\javaw.exe");
+            using (Microsoft.Win32.Registry.CurrentUser.CreateSubKey(store + @"\2")) { }
+            bool ok = WindowsGames.Contains(@"c:\games\java\JAVAW.exe", store) && !WindowsGames.Contains(@"C:\Other\javaw.exe", store) && !WindowsGames.Contains("x", store + "None");
+            Console.WriteLine($"{(ok ? "" : "FAIL ")}games Windows knows: {(ok ? "ok" : "wrong")}");
+            return ok;
+        }
+        finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(store, throwOnMissingSubKey: false); }
     }
 
     /// Clips of the same footage are pointed out: saved twice, but not a short clip in a long one, touching or separate

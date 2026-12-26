@@ -132,6 +132,7 @@ enum SelfTest {
         if !testGames(dir: dir) { failed = true }
         if !testTwins(dir: dir) { failed = true }
         if !testMarks(dir: dir) { failed = true }
+        if !testSessionNote() { failed = true }
         if !testBackup(dir: dir) { failed = true }
         if !testRename(dir: dir) { failed = true }
         if !testMP3(recURL, dir: dir) { failed = true }
@@ -838,6 +839,19 @@ enum SelfTest {
         let ok = ClipTags.get(to, .marks) == "0-31000,60000-70000" && marks?.text == "1000-61000,90000-150000,200000-260000"
             && marks?.part(from: 61, to: 90) == nil && ClipMarks("bad") == nil && marks?.snap(88, within: 3) == 90 && marks?.snap(80, within: 3) == 80
         print("\(ok ? "" : "FAIL ")highlights: \(marks?.text ?? "none") -> \(ClipTags.get(to, .marks) ?? "none")")
+        return ok
+    }
+
+    /// Turning Instant Replay off says why the whole session wasn't kept. (The Windows self-test has the same examples.)
+    private static func testSessionNote() -> Bool {
+        let note = Controller.sessionNote
+        let ok = note(0, false, false, false) == nil
+            && note(0, false, false, true)?.contains("turn on Long replays") == true
+            && note(60, true, false, true)?.hasPrefix("Saving the last 1:00. The rest wasn't kept") == true
+            && note(0, true, false, true)?.hasPrefix("The rest wasn't kept") == true
+            && note(600, true, true, true) == "Saving the 10:00 it recorded. You can keep playing."
+            && note(20, true, false, false) == "Saving the 20s it recorded. You can keep playing."
+        print("\(ok ? "" : "FAIL ")what turning Instant Replay off says: \(ok ? "ok" : "wrong")")
         return ok
     }
 

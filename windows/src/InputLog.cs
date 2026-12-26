@@ -163,7 +163,23 @@ sealed class InputRecorder
     }
 }
 
-/// Draws the keys onto NV12 video frames on the graphics card, bottom left.
+/// The programs Windows itself has noted as games (for its Game Bar). It has them by path, so Minecraft's Java counts
+/// without every other Java program counting too.
+static class WindowsGames
+{
+    public static bool Contains(string path, string store = @"System\GameConfigStore\Children")
+    {
+        using var games = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(store);
+        foreach (var name in games?.GetSubKeyNames() ?? Array.Empty<string>())
+        {
+            using var game = games!.OpenSubKey(name);
+            if (path.Equals(game?.GetValue("MatchedExeFullPath") as string, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+}
+
+/// Draws the keys onto NV12 video frames on the graphics card.
 sealed class InputPainter : IDisposable
 {
     readonly Gpu gpu;

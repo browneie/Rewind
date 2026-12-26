@@ -75,12 +75,17 @@ final class Controller: ObservableObject {
 
     private var frontTimer: Timer?
 
+    /// Whether long replays have seen a game since Instant Replay came on, and when that was.
+    private var sawGame = false
+    private var replaySince = Date()
+
     /// Tells the buffer whether replays may go to the drive, and which game is in front.
     private func updateLongReplay() {
         let on = settings.longReplay && (replayActive || replayRetry != nil) // what's kept survives the wait to try again
         router.replay.long = on ? LongReplay(limit: Int64(settings.longReplayGB) * 1_000_000_000) : nil
         let front = NSWorkspace.shared.frontmostApplication
         let game: String? = !on ? nil : settings.longReplayEverything ? "" : InputRecorder.isGameForLongReplay(front) ? front?.localizedName ?? "" : nil
+        if game?.isEmpty == false, !sawGame { sawGame = true; Log.info("long replay: a game is in front") }
         router.replay.setInGame(game, at: InputRecorder.now)
         // An app can go in and out of fullscreen without another one coming forward.
         let poll = on && !settings.longReplayEverything && settings.fullscreenAppsAreGames
@@ -154,6 +159,8 @@ final class Controller: ObservableObject {
         guard !replayActive else { return }
         replayRetries = 0
         endSession()
+        sawGame = false
+        replaySince = Date()
         beginReplay()
     }
 
@@ -177,11 +184,23 @@ final class Controller: ObservableObject {
     func stopReplay() {
         guard replayActive else { return }
         router.bufferReplay = false
-        let saving = endSession()
+        let saving = endSession(), on = Date().timeIntervalSince(replaySince)
         replayActive = false
         updateLongReplay()
-        Toast.show("Instant Replay is off", saving > 0 ? "Saving the \(formatDuration(saving)) it recorded. You can keep playing." : nil, icon: "arrow.counterclockwise.circle", tint: .gray)
+        let more = on > Double(settings.replaySeconds) + 15
+        Toast.show("Instant Replay is off", Self.sessionNote(saving: saving, longReplays: settings.longReplay, game: sawGame || settings.longReplayEverything, more: more),
+                   icon: "arrow.counterclockwise.circle", tint: .gray, duration: more ? 8 : 3.5)
+        Log.info("instant replay off after \(Int(on))s: long replays \(settings.longReplay ? "on" : "off"), keeping \(settings.longReplayEverything ? "everything" : sawGame ? "games, saw one" : "games, saw none"), saving \(Int(saving))s")
         reconcile()
+    }
+
+    /// What the notice says when Instant Replay goes off. `more`: it was on for longer than a replay is.
+    nonisolated static func sessionNote(saving: Double, longReplays: Bool, game: Bool, more: Bool) -> String? {
+        if !longReplays { return more ? "The whole session wasn't kept. To save it next time, turn on Long replays in Settings." : nil }
+        if more && !game {
+            return (saving > 0 ? "Saving the last \(formatDuration(saving)). " : "") + "The rest wasn't kept, as no game was seen. In Settings, set Keep to Everything on screen."
+        }
+        return saving > 0 ? "Saving the \(formatDuration(saving)) it recorded. You can keep playing." : nil
     }
 
     /// The replays saved since Instant Replay came on, on the capture clock.
