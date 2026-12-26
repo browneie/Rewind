@@ -16,6 +16,7 @@ static class SelfTest
         ok &= TestCleanup(dir);
         ok &= TestGames(dir);
         ok &= TestTwins(dir);
+        ok &= TestMarks(dir);
         ok &= TestRename(dir);
         ok &= TestInputs();
         ok &= TestPhone(dir);
@@ -777,6 +778,22 @@ static class SelfTest
         Check(Refused(clip, gone) && !Directory.Exists(gone), "a missing folder was made");
         Check(Refused(clip, clips) && ClipTags.Get(clip, ClipTags.Backup) == null, "backed up into the clips folder");
         Directory.Delete(d, true);
+        return ok;
+    }
+
+    /// A session's highlights follow it into a trim, and a click near the start of one lands on it. (The Mac self-test has the same ones.)
+    static bool TestMarks(string dir)
+    {
+        string from = Path.Combine(dir, "selftest-marks.mp4"), to = Path.Combine(dir, "selftest-marks-trim.mp4");
+        foreach (var f in new[] { from, to }) File.WriteAllBytes(f, new byte[] { 0 });
+        ClipTags.Set(from, ClipTags.Marks, "1000-61000,bad,5-5,90000-150000,200000-260000");
+        ClipTags.Copy(from, to, (30, 100));
+        var marks = ClipMarks.Parse(ClipTags.Get(from, ClipTags.Marks));
+        bool ok = ClipTags.Get(to, ClipTags.Marks) == "0-31000,60000-70000" && marks?.Text == "1000-61000,90000-150000,200000-260000"
+            && marks.Part(0, double.MaxValue)?.Text == marks.Text && marks.Part(61, 90) == null && ClipMarks.Parse("bad") == null
+            && marks.Snap(88, 3) == 90 && marks.Snap(80, 3) == 80;
+        Console.WriteLine($"{(ok ? "" : "FAIL ")}highlights: {marks?.Text} -> {ClipTags.Get(to, ClipTags.Marks)}");
+        foreach (var f in new[] { from, to }) File.Delete(f);
         return ok;
     }
 

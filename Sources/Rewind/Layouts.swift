@@ -48,7 +48,7 @@ private struct Media: View {
             Color.black
             if let item {
                 if item.isVideo {
-                    PlayerView(player: preview.player)
+                    MarkedPlayer()
                 } else if let image = NSImage(contentsOf: item.url) {
                     Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                 }

@@ -131,6 +131,7 @@ enum SelfTest {
         for codec in [VideoCodec.h264, .hevc] where !testLongReplay(dir: dir, codec: codec) { failed = true }
         if !testGames(dir: dir) { failed = true }
         if !testTwins(dir: dir) { failed = true }
+        if !testMarks(dir: dir) { failed = true }
         if !testBackup(dir: dir) { failed = true }
         if !testRename(dir: dir) { failed = true }
         if !testMP3(recURL, dir: dir) { failed = true }
@@ -821,6 +822,20 @@ enum SelfTest {
         print("same footage: \(said.count) pointed out")
         if !ok { print("FAIL same footage: \(said)") }
         try? fm.removeItem(at: d)
+        return ok
+    }
+
+    /// A session's highlights follow it into a trim, and a click near the start of one lands on it. (The Windows self-test has the same ones.)
+    private static func testMarks(dir: URL) -> Bool {
+        let from = dir.appendingPathComponent("selftest-marks.mp4"), to = dir.appendingPathComponent("selftest-marks-trim.mp4")
+        for u in [from, to] { FileManager.default.createFile(atPath: u.path, contents: Data([0])) }
+        defer { for u in [from, to] { try? FileManager.default.removeItem(at: u) } }
+        ClipTags.set(from, .marks, "1000-61000,bad,5-5,90000-150000,200000-260000")
+        ClipTags.copy(from: from, to: to, range: 30...100)
+        let marks = ClipTags.get(from, .marks).flatMap(ClipMarks.init)
+        let ok = ClipTags.get(to, .marks) == "0-31000,60000-70000" && marks?.text == "1000-61000,90000-150000,200000-260000"
+            && marks?.part(from: 61, to: 90) == nil && ClipMarks("bad") == nil && marks?.snap(88, within: 3) == 90 && marks?.snap(80, within: 3) == 80
+        print("\(ok ? "" : "FAIL ")highlights: \(marks?.text ?? "none") -> \(ClipTags.get(to, .marks) ?? "none")")
         return ok
     }
 

@@ -345,6 +345,8 @@ final class ClipPreview: ObservableObject {
     /// The keys and clicks noted during the clip, and whether to draw them on what Trim saves.
     @Published private(set) var inputs: InputTrack?
     @Published var drawInputs = false
+    /// The parts of the clip that were also saved as replays.
+    @Published private(set) var marks: ClipMarks?
 
     /// While trimming, the player plays the sounds that are switched on at their volumes, like the saved clip will.
     private func playChosenSounds() {
@@ -429,6 +431,7 @@ final class ClipPreview: ObservableObject {
         endRename(save: false)
         isTrimming = false
         self.item = item
+        marks = item.isVideo ? ClipTags.get(item.url, .marks).flatMap(ClipMarks.init) : nil
         if item.isVideo {
             player.replaceCurrentItem(with: AVPlayerItem(url: item.url))
             if play { player.play() }
@@ -703,7 +706,7 @@ struct ClipPane: View {
                 Color.black
                 if let item {
                     if item.isVideo {
-                        PlayerView(player: preview.player)
+                        MarkedPlayer()
                     } else if let image = NSImage(contentsOf: item.url) {
                         Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                     }
@@ -957,6 +960,51 @@ struct SaveAsRow: View {
                 .overlay(RoundedRectangle(cornerRadius: square ? 0 : Theme.s(10)).strokeBorder(on ? Theme.accent : .clear))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// The player, with a bar under it that shows a session's highlights when it has any.
+struct MarkedPlayer: View {
+    @ObservedObject private var preview = ClipPreview.shared
+    @ObservedObject private var lib = ClipLibrary.shared
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PlayerView(player: preview.player)
+            if let marks = preview.marks, let item = preview.item, !preview.isTrimming {
+                Group {
+                    if let length = lib.durations[item.url], length > 0 { bar(marks, length) } else { Color.clear }
+                }
+                .frame(height: Theme.s(22))
+                .task(id: item.url) { await lib.ensureLoaded(item) }
+            }
+        }
+    }
+
+    private func bar(_ marks: ClipMarks, _ length: Double) -> some View {
+        GeometryReader { g in
+            let perSecond = g.size.width / length
+            TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.15)).frame(height: Theme.s(4))
+                    ForEach(marks.parts, id: \.self) { p in
+                        RoundedRectangle(cornerRadius: Theme.s(2)).fill(Theme.accent.opacity(0.75))
+                            .frame(width: max(Double(p.upperBound - p.lowerBound) / 1000 * perSecond, Theme.s(3)), height: Theme.s(10))
+                            .offset(x: Double(p.lowerBound) / 1000 * perSecond)
+                    }
+                    Rectangle().fill(.white).frame(width: Theme.s(2), height: Theme.s(14))
+                        .offset(x: min(preview.player.currentTime().seconds, length) * perSecond - Theme.s(1))
+                }
+                .frame(maxHeight: .infinity)
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                let t = marks.snap(min(max(drag.location.x / perSecond, 0), length), within: Theme.s(6) / perSecond)
+                preview.player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            })
+        }
+        .padding(.horizontal, Theme.s(12))
+        .help("Highlighted: the replays you saved. Click one to jump to it.")
     }
 }
 

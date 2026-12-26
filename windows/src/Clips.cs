@@ -1429,7 +1429,9 @@ sealed class ClipView : StackPanel
         stage.MouseLeftButtonDown += (_, e) => e.Handled = true;
         Children.Add(stage);
 
-        timeline = new TimelineBar(p) { Height = Theme.S(24), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(Theme.S(10), 0, Theme.S(10), 0) };
+        timeline = new TimelineBar(p) { Height = Theme.S(24), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(Theme.S(10), 0, Theme.S(10), 0),
+            Marks = ClipMarks.Parse(ClipTags.Get(item.FilePath, ClipTags.Marks)) };
+        if (timeline.Marks != null) timeline.ToolTip = "Highlighted: the replays you saved. Click the start of one to jump to it.";
         timeline.Seek += t => { Pause(); if (player != null) player.Position = t; UpdateClock(); };
         playButton = new CircleButton(Sym.Play, TogglePlay, p) { ToolTip = "Play or pause (Space)" };
         var stepBack = new CircleButton(Sym.StepBack, () => Step(-1), p) { ToolTip = "Back a frame (←)", Margin = new Thickness(Theme.S(6), 0, 0, 0) };
@@ -2026,6 +2028,8 @@ sealed class TimelineBar : FrameworkElement
     public event Action<double>? Seek;
     public double Duration { get => duration; set { duration = value; InvalidateVisual(); } }
     public double Position { get => position; set { position = value; InvalidateVisual(); } }
+    /// The parts that were also saved as replays.
+    public ClipMarks? Marks { get; init; }
     public double TrimStart { get; private set; }
     public double TrimEnd { get; private set; }
     double duration, position;
@@ -2048,6 +2052,12 @@ sealed class TimelineBar : FrameworkElement
         dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h)); // hit area
         dc.DrawRoundedRectangle(p.WashBrush(0.15), null, new Rect(0, mid - track / 2, w, track), track / 2, track / 2);
         dc.DrawRoundedRectangle(p.WashBrush(0.7), null, new Rect(0, mid - track / 2, X(position), track), track / 2, track / 2);
+        foreach (var (start, end) in Marks?.Parts ?? new())
+        {
+            double left = X(start / 1000.0), height = Theme.S(10);
+            dc.DrawRoundedRectangle(Theme.Brush(Theme.Accent, 0.75), null,
+                new Rect(left, mid - height / 2, Math.Max(X(end / 1000.0) - left, Theme.S(3)), height), Theme.S(2), Theme.S(2));
+        }
         if (trimming)
         {
             // The part kept is a thicker bar in the accent color; the parts cut fade back. Each end has a handle
@@ -2086,6 +2096,7 @@ sealed class TimelineBar : FrameworkElement
             else if (Math.Abs(x - X(TrimEnd)) < grab) drag = Drag.End;
         }
         CaptureMouse();
+        if (drag == Drag.Seek && Marks != null) x = X(Marks.Snap(T(x), Theme.S(6) / Math.Max(ActualWidth, 1) * duration));
         Apply(x);
     }
 

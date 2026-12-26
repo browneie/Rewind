@@ -17,6 +17,8 @@ enum ClipTags {
         case inputs = "local.rewind.inputs"
         /// When its footage starts and ends (see ClipSpan).
         case span = "local.rewind.span"
+        /// The parts that were also saved as replays, highlighted in the player (see ClipMarks).
+        case marks = "local.rewind.marks"
         /// Which folder it's backed up in (see Backup), so a renamed clip isn't copied twice.
         case backup = "local.rewind.backup"
     }
@@ -49,6 +51,7 @@ enum ClipTags {
     static func copy(from source: URL, to dest: URL, range: ClosedRange<Double>, inputs: Bool = true, replaces: Bool = false) {
         set(dest, .game, get(source, .game))
         set(dest, .span, replaces ? get(source, .span) : get(source, .span).flatMap(ClipSpan.init)?.part(from: range.lowerBound, to: range.upperBound).text)
+        set(dest, .marks, get(source, .marks).flatMap(ClipMarks.init)?.part(from: range.lowerBound, to: range.upperBound)?.text)
         if inputs { set(dest, .inputs, get(source, .inputs).flatMap(InputTrack.init)?.part(from: range.lowerBound, to: range.upperBound)?.text) }
     }
 }
@@ -84,6 +87,40 @@ struct ClipSpan: Equatable {
 
     /// This one was made from (part of) `other`: its times are inside it, give or take a second for keyframes.
     func isMade(from other: ClipSpan) -> Bool { isCopy && !other.isCopy && start >= other.start - 1000 && end <= other.end + 1000 }
+}
+
+/// The highlighted parts of a clip, in milliseconds from its start. Kept in its `marks` note as "start-end,start-end".
+/// (The Windows app's ClipTags.cs has the same rules.)
+struct ClipMarks: Equatable {
+    var parts: [Range<Int64>]
+
+    init(_ parts: [Range<Int64>]) { self.parts = parts }
+
+    init?(_ text: String) {
+        parts = text.split(separator: ",").compactMap { part in
+            let p = part.split(separator: "-", omittingEmptySubsequences: false)
+            guard p.count == 2, let s = Int64(p[0]), let e = Int64(p[1]), s >= 0, e > s else { return nil }
+            return s..<e
+        }
+        if parts.isEmpty { return nil }
+    }
+
+    var text: String { parts.map { "\($0.lowerBound)-\($0.upperBound)" }.joined(separator: ",") }
+
+    /// What's left of them in a clip cut from `from` to `to` (seconds). nil: none.
+    func part(from: Double, to: Double) -> ClipMarks? {
+        let from = Int64(from * 1000), to = Int64(to * 1000)
+        let left = parts.compactMap { p -> Range<Int64>? in
+            let s = max(p.lowerBound, from), e = min(p.upperBound, to)
+            return s < e ? (s - from)..<(e - from) : nil
+        }
+        return left.isEmpty ? nil : ClipMarks(left)
+    }
+
+    /// Where a click at `t` goes: to the start of a highlight when it's within `reach`, as they're thin in a long clip.
+    func snap(_ t: Double, within reach: Double) -> Double {
+        parts.map { Double($0.lowerBound) / 1000 }.filter { abs($0 - t) <= reach }.min { abs($0 - t) < abs($1 - t) } ?? t
+    }
 }
 
 /// Another clip with the same footage: which one, and what to say about it.

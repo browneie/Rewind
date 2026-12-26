@@ -153,7 +153,7 @@ final class Controller: ObservableObject {
     func startReplay() {
         guard !replayActive else { return }
         replayRetries = 0
-        router.replay.clear()
+        endSession()
         beginReplay()
     }
 
@@ -177,11 +177,40 @@ final class Controller: ObservableObject {
     func stopReplay() {
         guard replayActive else { return }
         router.bufferReplay = false
-        router.replay.clear()
+        let saving = endSession()
         replayActive = false
         updateLongReplay()
-        Toast.show("Instant Replay is off", nil, icon: "arrow.counterclockwise.circle", tint: .gray)
+        Toast.show("Instant Replay is off", saving > 0 ? "Saving the \(formatDuration(saving)) it recorded. You can keep playing." : nil, icon: "arrow.counterclockwise.circle", tint: .gray)
         reconcile()
+    }
+
+    /// The replays saved since Instant Replay came on, on the capture clock.
+    private var savedReplays = ClipMarks([])
+
+    /// Instant Replay is over. With long replays on, all it kept is saved, with the replays saved along the way highlighted.
+    /// Returns how many seconds that is.
+    @discardableResult private func endSession() -> Double {
+        defer { router.replay.clear(); savedReplays = ClipMarks([]) }
+        guard router.replay.long != nil else { return 0 }
+        let parts = router.replay.stretches().filter { $0.end - $0.start > 5 }
+        let copies: Int64 = settings.mixMicrophone && settings.microphone ? 2 : 1 // mixing it in writes the file a second time
+        var room = (LiveRecorder.freeSpace(settings.outputDirectory.appendingPathComponent("x")) ?? .max / 4) - LiveRecorder.reserve
+        var saved = 0.0, whole = 0.0
+        for part in parts { // newest first, as those matter most when there isn't room for all
+            let length = part.end - part.start, need = part.bytes * copies
+            whole += length
+            // The bitrate varies, so a part that's cut to fit gets a little less than its share.
+            let fits = need <= room ? length : part.isCurrent ? length * Double(max(room, 0)) / Double(need) * 0.9 : 0
+            guard fits > 5 else { continue }
+            save(fits < length ? router.replay.snapshot(seconds: fits) : router.replay.snapshot(of: part), game: part.isCurrent ? nil : part.game, session: true)
+            room -= need
+            saved += fits
+        }
+        if saved < whole {
+            Toast.show("Not enough room for the whole session", "Saving the newest \(formatDuration(saved)) of \(formatDuration(whole)).",
+                       icon: "externaldrive.fill.badge.exclamationmark", tint: .orange, duration: 8)
+        }
+        return saved
     }
 
     func saveReplay() {
@@ -191,7 +220,9 @@ final class Controller: ObservableObject {
                        icon: "exclamationmark.triangle.fill", tint: .orange)
             return
         }
-        save(router.replay.snapshot())
+        let snap = router.replay.snapshot()
+        if !snap.isEmpty { savedReplays.parts.append(Int64(snap.start.seconds * 1000)..<Int64(snap.end.seconds * 1000)) }
+        save(snap)
     }
 
     /// A longer part of a long replay, from the "Save more" menu.
@@ -233,8 +264,8 @@ final class Controller: ObservableObject {
         else { save(router.replay.snapshot(seconds: longer.seconds)) }
     }
 
-    /// `from`: the game it's from, when that isn't the one in front.
-    private func save(_ snap: ReplaySnapshot, game from: String? = nil) {
+    /// `from`: the game it's from, when that isn't the one in front. `session`: it's what Instant Replay kept until it went off.
+    private func save(_ snap: ReplaySnapshot, game from: String? = nil, session: Bool = false) {
         guard !snap.isEmpty else {
             Toast.show("Nothing to save yet", "The replay buffer is still empty.", icon: "hourglass", tint: .orange)
             return
@@ -248,12 +279,13 @@ final class Controller: ObservableObject {
                        icon: "externaldrive.fill.badge.exclamationmark", tint: .orange, duration: 8)
             return
         }
-        if bytes > 1_000_000_000 {
+        if bytes > 1_000_000_000, !session {
             Toast.show("Saving \(formatDuration(snap.seconds))", "This can take a minute. You can keep playing.", icon: "hourglass", tint: Theme.accent)
         }
         let game = from.map { $0.isEmpty ? nil : $0 } ?? currentGame()
         let inputs = settings.recordInputs ? InputRecorder.shared.track(from: snap.start.seconds, to: snap.end.seconds) : nil
         let span = (start: snap.start.seconds, end: snap.end.seconds)
+        let marks = session ? savedReplays.part(from: span.start, to: span.end) : nil
         savesInFlight += 1
         ClipWriter.write(snap, to: url) { result in
             Task { @MainActor in
@@ -262,8 +294,9 @@ final class Controller: ObservableObject {
                 case .success(let length):
                     await Controller.mixDown(url, enabled: mix)
                     Controller.shared.tag(url, game: game, inputs: inputs, span: span)
+                    ClipTags.set(url, .marks, marks?.text)
                     ClipLibrary.shared.refreshIfShown()
-                    Toast.show("Replay saved", "\(formatDuration(length)) · \(url.lastPathComponent)",
+                    Toast.show(session ? "Session saved" : "Replay saved", "\(formatDuration(length)) · \(url.lastPathComponent)",
                                icon: "checkmark.circle.fill", tint: Theme.accent, duration: 5,
                                button: ("Copy", { ClipSharer.shared.copy(url) })) { OverlayController.shared.show(preview: url) }
                 case .failure(let error):
@@ -482,7 +515,7 @@ final class Controller: ObservableObject {
             Log.error("start capture", error)
             if !again { reportStartError(error) }
             failAll()
-            if again { retryReplay() } else { router.replay.clear() }
+            if again { retryReplay() } else { endSession() }
             return false
         }
     }
@@ -532,7 +565,7 @@ final class Controller: ObservableObject {
         Toast.error("Capture stopped", error)
         failAll()
         let ns = error as NSError
-        guard wasReplaying, !(ns.domain == SCStreamErrorDomain && ns.code == SCStreamError.userStopped.rawValue) else { router.replay.clear(); return }
+        guard wasReplaying, !(ns.domain == SCStreamErrorDomain && ns.code == SCStreamError.userStopped.rawValue) else { endSession(); return }
         if Date().timeIntervalSince(captureStarted) > 60 { replayRetries = 0 }
         retryReplay()
     }
@@ -544,7 +577,7 @@ final class Controller: ObservableObject {
 
     /// Turns Instant Replay back on after capture stopped by itself (a display went away, the Mac slept).
     private func retryReplay() {
-        guard replayRetries < Self.retryDelays.count else { replayRetry = nil; router.replay.clear(); return }
+        guard replayRetries < Self.retryDelays.count else { replayRetry = nil; endSession(); return }
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.replayActive else { return }
             self.beginReplay()

@@ -16,7 +16,7 @@ Known problems and limits. Add to this when you leave something behind, and move
 - **Where:** `ReplayBuffer.cs`, `ReplayChunk.cs`, `Writers.cs`, `Controller.cs`, `Backup.cs`
 - **What:** the Mac versions pass their self-tests. The Windows code was written on a Mac without being compiled. On neither system has a long replay been tried in a real game, so its effect on FPS isn't known.
 - **Why it matters:** `ClipWriter` changed, and every replay is saved through it.
-- **Fix:** run `build.ps1 -SelfTest` on a real PC, then play for an hour with it on, save from **Save more**, and compare FPS with it off.
+- **Fix:** run `build.ps1 -SelfTest` on a real PC, then play for an hour with it on, save from **Save more**, turn Instant Replay off, check the session clip and its highlights, and compare FPS with it off.
 
 ### HDR games (Windows) are switched off
 - **Where:** `ObsGameCapture.cs` (marked `shortcut:`)

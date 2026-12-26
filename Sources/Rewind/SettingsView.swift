@@ -606,7 +606,7 @@ struct SettingsPageView: View {
                   selection: $s.replaySeconds)
         ToggleRow(title: "Turn on Instant Replay when Rewind starts", isOn: $s.startReplayOnLaunch)
         Note(text: estimate)
-        ToggleRow(title: "Long replays", hint: "Keeps older footage on your drive, so you can go back hours. Pick a length under Save more.", isOn: $s.longReplay)
+        ToggleRow(title: "Long replays", hint: "Keeps older footage on your drive, so you can go back hours. Turning Instant Replay off saves all of it, with the replays you saved highlighted.", isOn: $s.longReplay)
         if s.longReplay {
             ChoiceRow(title: "Space for long replays", hint: longEstimate, options: [25, 50, 100, 250].map { ($0, "\($0) GB") }, selection: $s.longReplayGB)
             ChoiceRow(title: "Keep", options: [(false, "Games only"), (true, "Everything on screen")], selection: $s.longReplayEverything)
@@ -615,7 +615,7 @@ struct SettingsPageView: View {
             }
             Note(text: (s.longReplayEverything ? "Everything on screen goes to your drive for a while, messages and passwords included."
                         : "Only what's on screen while a game is in front goes to your drive. Switching to another app for longer than the replay length starts a new part.")
-                 + " It's removed when Instant Replay is turned off and when Rewind quits.")
+                 + " Turn Instant Replay off to save it all as a clip. Quitting Rewind removes it without saving.")
         }
     }
 

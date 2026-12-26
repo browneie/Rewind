@@ -4,6 +4,9 @@ Choices that aren't obvious from the code, and why they were made. Add new ones 
 
 Entries marked (inferred) give the likeliest reason from the code and history. Nobody wrote the reason down at the time, so check with the owner before relying on it.
 
+## 2026-12: Turning Instant Replay off saves the session
+With long replays on, turning it off used to delete hours of footage without a word. Now it becomes a clip, with each saved replay highlighted; those replays are still clips of their own. Without long replays only the last minutes exist, and off still just means off. Quitting doesn't save, so an update or logging out never writes a huge file.
+
 ## 2026-12: Long replays only keep games
 Everything on screen goes into a replay, messages and passwords included. In memory that's gone in minutes; on a drive for hours it isn't. So by default only games are written, and "Everything on screen" is a choice that says what it means. Windows doesn't say what's a game, so there anything fullscreen counts unless you turn that off.
 

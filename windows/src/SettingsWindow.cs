@@ -696,11 +696,11 @@ sealed class SettingsContent : StackPanel
         foreach (var r in longRows) r.Visibility = s.LongReplay ? Visibility.Visible : Visibility.Collapsed;
         if (s.LongReplayEverything) longRows[^1].Visibility = Visibility.Collapsed;
         double hours = s.LongReplayGB * 1e9 / perSecond / 3600;
-        longFooter.Text = !s.LongReplay ? "Lets you go back hours. Pick a length under Save more, in the overlay or the tray menu."
+        longFooter.Text = !s.LongReplay ? "Lets you go back hours. Turning Instant Replay off saves all of it, with the replays you saved highlighted."
             : (hours < 1 ? $"Room for about {(int)(hours * 60)} minutes. " : $"Room for about {hours:F1} hours. ")
               + (s.LongReplayEverything ? "Everything on screen goes to your drive for a while, messages and passwords included."
                  : $"Only what's on screen while a game is in front goes to your drive{(s.FullscreenAppsAreGames ? "; fullscreen videos, browsers and calls count too" : "")}. Switching to another app for longer than the replay length starts a new part.")
-              + " It's removed when Instant Replay is turned off and when Rewind quits. 10 GB of the drive is always left free.";
+              + " Turn Instant Replay off to save it all as a clip. Quitting Rewind removes it without saving. 10 GB of the drive is always left free.";
 
         capturingRow.Visibility = c.IsCapturing ? Visibility.Visible : Visibility.Collapsed;
         capturingNow.Text = c.CaptureInfo;

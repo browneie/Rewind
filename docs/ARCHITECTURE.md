@@ -86,6 +86,7 @@ If capture stops by itself, Instant Replay tries again after 3, 10, 30, 60 and 1
 - **Memory:** the newest minute (or the replay length, if shorter) and up to 10 seconds more.
 - **Drive:** pieces of about 10 seconds, each starting at a keyframe, in Rewind's own cache folder. They're temporary files, not clips, so they're deleted, never moved to the Trash: over the limit, with less than 10 GB free, when it's turned off, when Rewind quits, and at the next launch after a crash.
 - **Only what was on screen while a game was in front is written**, unless "Everything on screen" is chosen. The last 3 seconds before another app came forward don't count, because Rewind notices the switch late. Anything else stays in memory and leaves a gap, and no clip runs across a gap.
+- **Turning Instant Replay off saves all of it** (`endSession` / `EndSession`), one clip per part over 5 seconds, with the replays saved along the way noted in `marks`. The same happens when capture fails for good. When there isn't room, the newest part is cut to fit and older parts that don't fit are left out, and Rewind says so. Quitting saves nothing.
 - **A clip being saved holds on to its pieces**, so they can't be deleted under it.
 - **If the drive fails, fills up or falls 256 MB behind**, the replay goes on from memory, and Rewind says so once. It tries the drive again at the next game.
 
@@ -97,10 +98,11 @@ These must stay the same in both apps. The phone page, your existing clips and y
 |---|---|
 | File names | `<Replay, Recording, Screenshot or the app> yyyy-MM-dd at HH.mm.ss`, then ` (2)` if taken |
 | Copies | ` (trimmed)`, ` (GIF)` and so on after the name, in the same folder |
-| Notes on a clip | `game`, `kind`, `shrunk`, `favorite`, `inputs`, `span`, `backup`. Mac: file attributes named `local.rewind.<note>`. Windows: NTFS streams named `rewind.<note>` |
+| Notes on a clip | `game`, `kind`, `shrunk`, `favorite`, `inputs`, `span`, `marks`, `backup`. Mac: file attributes named `local.rewind.<note>`. Windows: NTFS streams named `rewind.<note>` |
 | `kind` | `replay`, `recording`, `screenshot` or `app`. Set when a clip is renamed, so having one means "renamed" |
 | `inputs` | `<milliseconds since the last change>.<keys held>` in base 36; the keys' order is in `InputLog` |
 | `span` | when the footage starts and ends, `<start>-<end>` in milliseconds since 1970, with `-copy` after it on trims and conversions |
+| `marks` | the highlighted parts, `<start>-<end>,<start>-<end>` in milliseconds from the clip's start |
 | Same footage | two clips share at least half of the longer one, and neither is a copy. Only pointed out, never deleted |
 | `backup` | which folder a favourite is backed up in; each app writes its own form of it |
 | Sound tracks | first `All sound` or the captured app's name, with ` + Mic` when mixed in; then `Mic`; then one per app. Only the first plays by default |

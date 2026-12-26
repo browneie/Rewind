@@ -192,7 +192,7 @@ sealed class Controller
     {
         if (ReplayActive) return;
         replayRetries = 0;
-        Router.Replay.Clear();
+        EndSession();
         BeginReplay();
     }
 
@@ -220,12 +220,43 @@ sealed class Controller
     {
         if (!ReplayActive) return;
         Router.BufferReplay = false;
-        Router.Replay.Clear();
+        double saving = EndSession();
         ReplayActive = false;
         UpdateLongReplay();
         Changed();
-        Toast.Show("Instant Replay is off", null, Sym.ReplayOff, Theme.Gray);
+        Toast.Show("Instant Replay is off", saving > 0 ? $"Saving the {Format.Duration(saving)} it recorded. You can keep playing." : null, Sym.ReplayOff, Theme.Gray);
         Reconcile();
+    }
+
+    /// The replays saved since Instant Replay came on, on the capture clock.
+    ClipMarks savedReplays = new(new());
+
+    /// Instant Replay is over. With long replays on, all it kept is saved, with the replays saved along the way highlighted.
+    /// Returns how many seconds that is.
+    double EndSession()
+    {
+        double saved = 0, whole = 0;
+        if (Router.Replay.Long != null)
+        {
+            long room = (LiveRecorder.FreeSpace(settings.OutputDirectory) ?? long.MaxValue) - LiveRecorder.Reserve;
+            foreach (var part in Router.Replay.Stretches()) // newest first, as those matter most when there isn't room for all
+            {
+                double length = Clock.Seconds(part.End - part.Start);
+                if (length <= 5) continue;
+                whole += length;
+                // The bitrate varies, so a part that's cut to fit gets a little less than its share.
+                double fits = part.Bytes <= room ? length : part.IsCurrent ? length * Math.Max(room, 0) / part.Bytes * 0.9 : 0;
+                if (fits <= 5) continue;
+                Save(fits < length ? Router.Replay.Snapshot(fits) : Router.Replay.Snapshot(part), part.IsCurrent ? null : part.Game, session: true);
+                room -= part.Bytes;
+                saved += fits;
+            }
+        }
+        Router.Replay.Clear();
+        savedReplays = new(new());
+        if (saved < whole)
+            Toast.Show("Not enough room for the whole session", $"Saving the newest {Format.Duration(saved)} of {Format.Duration(whole)}.", Sym.Warning, Theme.Orange, duration: 8);
+        return saved;
     }
 
     public void SaveReplay()
@@ -237,7 +268,9 @@ sealed class Controller
                 Sym.Warning, Theme.Orange);
             return;
         }
-        Save(Router.Replay.Snapshot());
+        var snap = Router.Replay.Snapshot();
+        if (!snap.IsEmpty) savedReplays.Parts.Add(((long)(Clock.Seconds(snap.Start) * 1000), (long)(Clock.Seconds(snap.End) * 1000)));
+        Save(snap);
     }
 
     /// A longer part of a long replay, from the "Save more" menu.
@@ -272,8 +305,8 @@ sealed class Controller
         else Save(Router.Replay.Snapshot(longer.Seconds));
     }
 
-    /// `gameName`: the game it's from, when that isn't the one in front.
-    async void Save(ReplaySnapshot snap, string? gameName = null)
+    /// `gameName`: the game it's from, when that isn't the one in front. `session`: it's what Instant Replay kept until it went off.
+    async void Save(ReplaySnapshot snap, string? gameName = null, bool session = false)
     {
         using var held = snap;
         if (snap.IsEmpty)
@@ -288,17 +321,19 @@ sealed class Controller
             Toast.Show("Not enough room to save that", $"It needs about {SizeText(bytes)}. Make some room, or save a shorter one.", Sym.Warning, Theme.Orange, duration: 8);
             return;
         }
-        if (bytes > 1_000_000_000)
+        if (bytes > 1_000_000_000 && !session)
             Toast.Show($"Saving {Format.Duration(snap.Seconds)}", "This can take a minute. You can keep playing.", Sym.Hourglass, Theme.Accent);
         (string Name, string Key)? game = gameName == null ? CurrentGame() : gameName.Length == 0 ? null : (gameName, "");
         var inputs = settings.RecordInputs ? InputRecorder.Shared.Track(Clock.Seconds(snap.Start), Clock.Seconds(snap.End)) : null;
+        var marks = session ? savedReplays.Part(Clock.Seconds(snap.Start), Clock.Seconds(snap.End)) : null;
         SavesInFlight++;
         try
         {
             double length = await ClipWriter.WriteAsync(snap, path);
             Tag(path, game, inputs, (Clock.Seconds(snap.Start), Clock.Seconds(snap.End)));
+            if (marks != null) ClipTags.Set(path, ClipTags.Marks, marks.Text);
             ClipLibrary.RefreshIfShown();
-            Toast.Show("Replay saved", $"{Format.Duration(length)} · {Path.GetFileName(path)}", Sym.Check, Theme.Accent, duration: 5,
+            Toast.Show(session ? "Session saved" : "Replay saved", $"{Format.Duration(length)} · {Path.GetFileName(path)}", Sym.Check, Theme.Accent, duration: 5,
                 onClick: () => OverlayController.Show(path), button: ("Copy", () => ClipSharer.Copy(path)));
         }
         catch (Exception e)
@@ -572,7 +607,7 @@ sealed class Controller
             bool again = ReplayActive && !Recording && replayRetries > 0 && replayRetries < RetryDelays.Length;
             if (!again) Toast.Error("Couldn't start capture", e);
             FailAll();
-            if (again) RetryReplay(); else Router.Replay.Clear();
+            if (again) RetryReplay(); else EndSession();
             return false;
         }
     }
@@ -626,7 +661,7 @@ sealed class Controller
         MarkStopped();
         Toast.Error("Capture stopped", error);
         FailAll();
-        if (!wasReplaying) { Router.Replay.Clear(); return; }
+        if (!wasReplaying) { EndSession(); return; }
         if (DateTime.UtcNow - captureStarted > TimeSpan.FromMinutes(1)) replayRetries = 0;
         RetryReplay();
     }
@@ -640,7 +675,7 @@ sealed class Controller
     void RetryReplay()
     {
         replayRetry?.Stop();
-        if (replayRetries >= RetryDelays.Length) { replayRetry = null; Router.Replay.Clear(); return; }
+        if (replayRetries >= RetryDelays.Length) { replayRetry = null; EndSession(); return; }
         var timer = replayRetry = new DispatcherTimer(DispatcherPriority.Normal, ui) { Interval = TimeSpan.FromSeconds(RetryDelays[replayRetries++]) };
         timer.Tick += (_, _) => { timer.Stop(); if (!ReplayActive) BeginReplay(); };
         timer.Start();
