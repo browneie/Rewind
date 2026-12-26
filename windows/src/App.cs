@@ -47,6 +47,7 @@ static class App
     {
         OverlayController.Hide();
         await Controller.Shared.ShutdownAsync();
+        F0eBlur.Stop();
         tray?.Dispose();
         System.Windows.Application.Current.Shutdown();
     }

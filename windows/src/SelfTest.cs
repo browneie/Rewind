@@ -24,6 +24,7 @@ static class SelfTest
         ok &= TestPhone(dir);
         ok &= TestGif();
         ok &= TestFormats();
+        ok &= TestBlurRules();
         ok &= TestHdr();
         ok &= TestBackdrop();
         ok &= TestWhatsNew();
@@ -253,6 +254,15 @@ static class SelfTest
         Check(track.Text == "0.0,yq.2,ku.1ky,15o.0", "not the text the Mac app writes: " + track.Text);
         Check(track.At(1.2) == 0 && track.At(1.25) == w && track.At(9) == 0, "wrong keys at a time");
         Check(track.Part(1.5, 3)?.Changes.SequenceEqual(new[] { (0.0, w), (0.5, w | click) }) == true && track.Part(4, 5) == null, "trimming");
+        // Notes with only the first 13 keys are what earlier versions wrote; Forward is the last one there is.
+        Check((uint)InputLabels.Usual == 8191 && new InputTrack(new() { (0, InputKeys.Forward) }).Text == "0.8vn08w", "bits");
+        foreach (var (keys, want) in InputLayouts)
+        {
+            var l = new InputLayout(keys);
+            var got = string.Join(" ", l.Keys.Select(k => $"{k.K.ToString().ToLowerInvariant()}:{k.X:0},{k.Y:0},{k.Width:0}")) + $" {l.Columns:0}x{l.Rows:0}" + (l.Mouse ? " mouse" : "");
+            Check(got == want, $"laid out as {got}, not {want}");
+        }
+        Check(Enum.GetValues<InputPlace>().Select(p => p.Corner(20, 10, 100, 50, 4)).SequenceEqual(new[] { (4, 36), (40, 36), (76, 36), (4, 4), (76, 4) }), "places");
         var r = new InputRecorder();
         r.Note(w, 10); // no game in front: ignored
         r.Watching = true;
@@ -332,7 +342,7 @@ static class SelfTest
             File.Delete(gif);
 
             var keys = ClipTrimmer.OutputPath(clip, "keys");
-            ClipConverter.Convert(clip, 0, 3, ExportFormat.H264, 100, keys, _ => { }, inputs: new InputTrack(new() { (0, InputKeys.W | InputKeys.Left) }));
+            ClipConverter.Convert(clip, 0, 3, ExportFormat.H264, 100, keys, _ => { }, inputs: new InputOverlay(new InputTrack(new() { (0, InputKeys.W | InputKeys.Left) })));
             System.Windows.Media.Imaging.BitmapSource? a = null, b = null;
             ClipConverter.ReadFrames(clip, 2.008, 2.0085, (_, _, read) => a = read()); // the middle of a frame, so both files give the same one
             ClipConverter.ReadFrames(keys, 2.008, 2.0085, (_, _, read) => b = read());
@@ -658,11 +668,34 @@ static class SelfTest
         return ok;
     }
 
+    /// Keys, and where they go. (The Mac self-test has the same ones.)
+    static readonly (InputKeys Keys, string Want)[] InputLayouts =
+    {
+        (InputLabels.Usual, "q:0,0,1 w:1,0,1 e:2,0,1 r:3,0,1 a:0,1,1 s:1,1,1 d:2,1,1 f:3,1,1 shift:0,2,1 ctrl:1,2,1 space:2,2,2 4x3 mouse"),
+        (InputKeys.W | InputKeys.A | InputKeys.S | InputKeys.D | InputKeys.Space, "w:1,0,1 a:0,1,1 s:1,1,1 d:2,1,1 space:0,2,3 3x3"),
+        (InputKeys.Tab | InputKeys.W | InputKeys.D | InputKeys.Shift | InputKeys.C | InputKeys.Ctrl, "tab:0,0,1 w:2,0,1 d:3,1,1 shift:0,2,1 c:3,2,1 ctrl:0,3,1 4x4"),
+        (InputKeys.Left | InputKeys.Right, " 0x0 mouse"),
+        (InputKeys.Space, "space:0,0,2 2x1"),
+    };
+
+    /// f0e blur's settings, frame rates and progress. (The Mac self-test has the same examples.)
+    static bool TestBlurRules()
+    {
+        string plain = F0eBlur.Config(new(45, 60), 120), slow = F0eBlur.Config(new(90, 60), 30),
+               own = F0eBlur.Config(new(OwnSettings: true), 120, "[blur v2.45]\n\n- blur\nblur amount: 0.7\nquality: 30\ntimescale: true\ninput timescale: 2\nadvanced: false\n- advanced\ndeduplicate range: 9\n");
+        bool ok = plain.Contains("blur amount: 1.60\nblur output fps: 60\n") && plain.Contains("\ntimescale: false\n") && slow.Contains("blur amount: 3.20\nblur output fps: 30\n") &&
+                  own.Contains("blur amount: 0.7\n") && own.Contains("-crf 10 -bf 0\n") && !own.Contains("timescale: true") && !own.Contains("range: 9") &&
+                  F0eBlur.SteadyFps(new[] { 0, 1 / 60.0, 2 / 60.0, 1, 1 + 1 / 60.0, 1 + 2 / 60.0 }) == 60 && F0eBlur.SteadyFps(Array.Empty<double>()) == 60 &&
+                  F0eBlur.Fraction("1.0% complete (1/60)\n28.3% complete (17/60, 0.31 fps)\n") == 28.3 / 100 && F0eBlur.Fraction("Finished") == null;
+        Console.WriteLine($"{(ok ? "" : "FAIL ")}f0e blur's rules: {(ok ? "ok" : "wrong")}");
+        return ok;
+    }
+
     static bool TestFormats()
     {
-        string on = string.Join(" ", ClipConverter.Formats(true)), off = string.Join(" ", ClipConverter.Formats(false));
-        bool ok = on == "Original H264 Hevc Av1 Gif" && off == "Original Gif";
-        Console.WriteLine($"{(ok ? "" : "FAIL ")}save as: {on} | converter off: {off}");
+        string List(bool converter, bool gif) => string.Join(" ", ClipConverter.Formats(converter, gif));
+        bool ok = List(true, true) == "Original H264 Hevc Av1 Gif" && List(false, true) == "Original Gif" && List(true, false) == "Original H264 Hevc Av1";
+        Console.WriteLine($"{(ok ? "" : "FAIL ")}save as: {List(true, true)} | converter off: {List(false, true)} | GIF off: {List(true, false)}");
         return ok;
     }
 

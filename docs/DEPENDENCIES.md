@@ -21,6 +21,12 @@ They bring in `SharpGen.Runtime` and other Vortice packages. GitHub's advisory l
 
 **Optional, at the user's choice:** OBS Studio. Game capture runs the hook from the user's own OBS install. Rewind doesn't include any OBS files. See TECHNICAL_DEBT for the licence question.
 
+The user can also let Rewind install OBS Studio, with winget.
+
+## Both, at the user's choice
+
+**f0e's blur** 2.45 (GPL-3.0), for motion blur in Trim. Rewind downloads the official release from GitHub when the user asks, checks its SHA-256 against the one in `Blur`, and runs it as a separate program. Nothing of it is in Rewind. To move to a newer version, change the address and checksums in `Blur.swift` and `Blur.cs`, and check that its settings file still has the same names.
+
 ## Building and releasing
 
 | | For |
@@ -30,6 +36,7 @@ They bring in `SharpGen.Runtime` and other Vortice packages. GitHub's advisory l
 
 ## Services
 
+- **f0e/blur's releases on GitHub**, only when the user installs f0e's blur. blur itself also looks for its own updates when it runs.
 - **GitHub's releases API**, to check for updates. It can be turned off in Settings. The Windows app can also read the releases page when the API doesn't answer.
 
 ## Adding or updating one

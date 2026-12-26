@@ -91,6 +91,11 @@ Known problems and limits. Add to this when you leave something behind, and move
 - **What:** tests feed it made-up sound, including a microphone that changes format. It hasn't recorded a real microphone or Bluetooth headset.
 - **Fix:** record with each before the next release, and switch microphones while recording.
 
+### Blur and installing OBS Studio haven't run on a Windows PC
+- **Where:** `Blur.cs`, `ObsGameCapture.Install`
+- **What:** they were built on a Mac. Only the rules that need no Windows were tested there; the Mac app's f0e blur, which follows the same steps, was tried with real clips.
+- **Fix:** before the next release, install both from Settings → Add-ons and trim a clip with blur.
+
 ## Low
 
 | Where | What | Fix, when it matters |

@@ -1634,7 +1634,9 @@ sealed class ClipView : StackPanel
         int quality = s.ExportQuality;
         int[]? audio = saveAs!.AudioChoice;
         var volumes = saveAs.Volumes;
-        var keys = saveAs.DrawKeys && format != ExportFormat.Gif ? inputs : null;
+        var keys = saveAs.DrawKeys && format != ExportFormat.Gif && inputs != null ? new InputOverlay(inputs, s.InputKeys, s.InputPlace) : null;
+        var blur = s.Blur && SaveAsRow.AddBlur && format != ExportFormat.Gif ? s.BlurOptions : null;
+        string doing = format == ExportFormat.Gif ? "Making the GIF" : blur != null ? "Blurring" : keys != null ? "Drawing your keys" : $"Converting to {format.Label()}";
         bool sound = audio is not { Length: 0 };
         string with = audio is { Length: > 0 } ? " with " + saveAs.ChosenNames : sound ? "" : " without sound";
         CancelTrim();
@@ -1642,9 +1644,9 @@ sealed class ClipView : StackPanel
         var source = Item.FilePath;
         long before = 0;
         try { before = new FileInfo(source).Length; } catch { }
-        if (format != ExportFormat.Original || keys != null)
+        if (format != ExportFormat.Original || keys != null || blur != null)
         {
-            saveAs!.ShowProgress(format == ExportFormat.Gif ? "Making the GIF" : keys != null ? "Drawing your keys" : $"Converting to {format.Label()}", 0);
+            saveAs!.ShowProgress(doing, 0);
             saveAs.Visibility = Visibility.Visible;
         }
         changed();
@@ -1653,13 +1655,13 @@ sealed class ClipView : StackPanel
             if (format == ExportFormat.Gif)
             {
                 var gif = ClipTrimmer.OutputPath(source, "GIF", ".gif");
-                await Task.Run(() => GifMaker.Make(source, start, end, gif, pr => Dispatcher.BeginInvoke(() => saveAs?.ShowProgress("Making the GIF", pr))));
+                await Task.Run(() => GifMaker.Make(source, start, end, gif, pr => Dispatcher.BeginInvoke(() => saveAs?.ShowProgress(doing, pr))));
                 bool copied = ClipSharer.Put(gif);
                 Toast.Show(copied ? "GIF saved and copied" : "GIF saved", $"{Controller.SizeText(new FileInfo(gif).Length)} · {(copied ? "paste it into Discord, or find it" : "it's")} next to the clip",
                     Sym.Film, Theme.Accent, duration: 6, button: ("Show in Explorer", () => { OverlayController.Hide(); Controller.Reveal(gif); }));
                 Finish();
             }
-            else if (format == ExportFormat.Original && keys == null)
+            else if (format == ExportFormat.Original && keys == null && blur == null)
             {
                 var dest = ClipTrimmer.OutputPath(source, sound ? "trimmed" : "trimmed, no sound");
                 double length = await ClipTrimmer.TrimAsync(source, start, end, dest, audio, volumes);
@@ -1673,19 +1675,19 @@ sealed class ClipView : StackPanel
             else
             {
                 bool whole = start < 0.05 && end > duration - 0.05;
-                // Drawing on it means re-encoding: "Original" keeps the clip's own format and bitrate.
+                // Changing the picture means re-encoding: "Original" keeps the clip's own format and bitrate.
                 bool original = format == ExportFormat.Original;
                 if (original)
                 {
                     format = await Task.Run(() => Mp4Reader.Open(source).Video?.Codec) switch { VideoCodec.Hevc => ExportFormat.Hevc, VideoCodec.Av1 => ExportFormat.Av1, _ => ExportFormat.H264 };
                     quality = 100;
                 }
-                var dest = keys == null ? ClipConverter.OutputPath(source, format, whole, sound)
-                    : ClipTrimmer.OutputPath(source, (whole ? "" : "trimmed, ") + (original ? "" : format.Label() + ", ") + "keys");
-                string doing = keys != null ? "Drawing your keys" : $"Converting to {format.Label()}";
+                var added = string.Join(", ", new[] { keys != null ? "keys" : null, blur != null ? "blur" : null }.OfType<string>());
+                var dest = added == "" ? ClipConverter.OutputPath(source, format, whole, sound)
+                    : ClipTrimmer.OutputPath(source, (whole ? "" : "trimmed, ") + (original ? "" : format.Label() + ", ") + added);
                 var ui = Dispatcher;
                 await ClipConverter.ConvertAsync(source, start, end, format, quality, dest,
-                    pr => ui.BeginInvoke(() => saveAs?.ShowProgress(doing, pr)), audio, volumes, keys);
+                    pr => ui.BeginInvoke(() => saveAs?.ShowProgress(doing, pr)), audio, volumes, keys, blur);
                 ClipTags.Copy(source, dest, (start, end), inputs: keys == null);
                 ClipLibrary.Refresh();
                 long after = 0;
@@ -1738,6 +1740,9 @@ sealed class SaveAsRow : StackPanel
     bool hasKeys;
     /// Draw the noted keys and clicks on what's saved.
     public bool DrawKeys { get; private set; }
+    readonly StackPanel blurRow = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, Theme.S(6)) };
+    /// Blur what's saved (Settings → Add-ons → Motion blur). Remembered while Rewind is open.
+    public static bool AddBlur { get; private set; }
     readonly TextBlock soundNote;
     List<ClipSound> sounds = new();
     readonly HashSet<int> soundsOn = new();
@@ -1774,6 +1779,7 @@ sealed class SaveAsRow : StackPanel
         Children.Add(soundRow);
         Children.Add(volumeRows);
         Children.Add(keysRow);
+        Children.Add(blurRow);
         choices.Children.Add(first);
         slider = new QualitySlider(p) { Width = Theme.S(140), Height = Theme.S(20), VerticalAlignment = VerticalAlignment.Center };
         slider.Changed += v => { s.ExportQuality = v; ShowWord(); };
@@ -1923,7 +1929,7 @@ sealed class SaveAsRow : StackPanel
         keysRow.Visibility = hasKeys && !gif ? Visibility.Visible : Visibility.Collapsed;
         progress.Visibility = Visibility.Collapsed;
         formats.Children.Clear();
-        foreach (var f in ClipConverter.Formats(s.ClipConverter))
+        foreach (var f in s.ExportFormats)
         {
             var choice = f;
             Pill(formats, f.Label(), s.ExportFormat == f, f == ExportFormat.Original ? "Keep the original video, no re-encoding"
@@ -1934,6 +1940,10 @@ sealed class SaveAsRow : StackPanel
         keysRow.Children.Clear();
         keysRow.Children.Add(RowLabel("Keys"));
         Pill(keysRow, "Show keys and clicks", DrawKeys, "Draws the keys and mouse buttons you pressed on the saved clip", () => DrawKeys = !DrawKeys);
+        blurRow.Visibility = s.Blur && !gif ? Visibility.Visible : Visibility.Collapsed;
+        blurRow.Children.Clear();
+        blurRow.Children.Add(RowLabel("Blur"));
+        Pill(blurRow, "Motion blur", AddBlur, "Blurs what moves in the saved clip. How much is in Settings, Add-ons", () => AddBlur = !AddBlur);
 
         void Pill(Panel row, string label, bool on, string tip, Action click)
         {
@@ -1956,6 +1966,7 @@ sealed class SaveAsRow : StackPanel
         note.Text = s.ExportFormat == ExportFormat.Av1 && !VideoEncoder.HasHardwareEncoder(VideoCodec.Av1)
             ? "This PC's graphics card can't encode AV1, so converting will fail. " + ClipConverter.Av1Needs
             : gif ? $"Drag the handles around up to {GifMaker.MaxSeconds:0} seconds, then click Save GIF. GIFs have no sound; the original is kept."
+            : s.Blur && AddBlur ? "Drag the handles, then click Trim. Blurring takes a while, often much longer than the clip itself; the original is kept."
             : DrawKeys && !convert ? "Drag the handles, then click Trim. Drawing the keys re-encodes the video at its own quality; the original is kept."
             : convert
             ? "Drag the handles (or leave them at the ends for the whole clip), then click Convert. Re-encodes into a new file; the original is kept."
@@ -1966,7 +1977,7 @@ sealed class SaveAsRow : StackPanel
 
     public void ShowProgress(string doing, double fraction)
     {
-        keysRow.Visibility = choices.Visibility = note.Visibility = soundRow.Visibility = volumeRows.Visibility = Visibility.Collapsed;
+        blurRow.Visibility = keysRow.Visibility = choices.Visibility = note.Visibility = soundRow.Visibility = volumeRows.Visibility = Visibility.Collapsed;
         progress.Visibility = Visibility.Visible;
         double w = Math.Max(Width - Theme.S(200), Theme.S(60));
         bar.Width = w;

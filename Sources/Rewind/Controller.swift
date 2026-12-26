@@ -114,6 +114,7 @@ final class Controller: ObservableObject {
     func updateInputs() {
         let r = InputRecorder.shared
         guard settings.recordInputs, isCapturing else { r.stop(); return }
+        r.keys = settings.inputKeys
         r.keep(seconds: settings.longReplay ? 86_400 : Double(settings.replaySeconds), since: recordingClock)
         r.watching = !OverlayController.shared.isVisible && InputRecorder.isGame(NSWorkspace.shared.frontmostApplication)
         r.start()

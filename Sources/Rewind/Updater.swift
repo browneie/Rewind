@@ -195,7 +195,7 @@ final class Updater: ObservableObject {
     }
 
     /// Ejects the mounted image, retrying once with force if macOS still has it busy.
-    nonisolated private static func eject(_ mount: URL) {
+    nonisolated static func eject(_ mount: URL) {
         if (try? run("/usr/bin/hdiutil", ["detach", mount.path])) == nil {
             Thread.sleep(forTimeInterval: 1)
             _ = try? run("/usr/bin/hdiutil", ["detach", mount.path, "-force"])
@@ -239,7 +239,7 @@ final class Updater: ObservableObject {
     }
 
     @discardableResult
-    nonisolated private static func run(_ tool: String, _ args: [String]) throws -> Int32 {
+    nonisolated static func run(_ tool: String, _ args: [String]) throws -> Int32 {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: tool)
         p.arguments = args

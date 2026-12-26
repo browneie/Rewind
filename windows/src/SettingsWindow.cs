@@ -41,7 +41,7 @@ static class SettingsPages
             SettingsPage.Saving => s.AutoCleanup ? $"{s.CleanupDays} days" : "Keep all",
             SettingsPage.Overlay => s.OverlayLayout.Name(),
             SettingsPage.Hotkeys => s.Hotkey(HotkeyAction.ToggleOverlay) is { IsSet: true } h ? h.Display : "—",
-            SettingsPage.Addons => $"{new[] { s.SaveMp3, s.ClipConverter, s.GameCapture && ObsGameCapture.Available }.Count(on => on)} on",
+            SettingsPage.Addons => $"{new[] { s.Blur, s.RecordInputs, s.PhoneAccess, s.SessionRecap, s.SaveGif, s.SaveMp3, s.ClipConverter, s.GameCapture && ObsGameCapture.Available }.Count(on => on)} on",
             _ => "v" + Updater.CurrentVersion,
         };
     }
@@ -322,8 +322,6 @@ sealed class SettingsContent : StackPanel
             Row("Codec", Combo(codecs.Select(v => (v == VideoCodec.Av1 && !VideoEncoder.HasHardwareEncoder(VideoCodec.Av1) ? "AV1 (not supported by this graphics card)" : v.Label(), v)), s.Codec, v => s.Codec = v)),
             Toggle("Show mouse cursor", s.ShowCursor, v => s.ShowCursor = v),
         }, videoFooter);
-        Section("Keys and clicks", new[] { Toggle("Record keys and clicks", s.RecordInputs, v => s.RecordInputs = v) },
-            Footer("Trim can then draw them on the clip. Only Q W E R A S D F, Shift, Ctrl, Space and the mouse buttons, and only while the captured app or something fullscreen is in front. Other keys are never looked at."));
         BuildGamesSection();
 
         current = SettingsPage.Audio;
@@ -399,7 +397,6 @@ sealed class SettingsContent : StackPanel
             Row("Save to", saveRow),
             Toggle("Back up favourites to another folder", s.BackupFavorites, v => { s.BackupFavorites = v; if (v && s.BackupFolder.Length == 0) ChooseBackup(); }),
             backupRow,
-            Toggle("When a game closes, offer its new clips to keep or delete", s.SessionRecap, v => s.SessionRecap = v),
             Toggle("Delete old clips automatically", s.AutoCleanup, v => s.AutoCleanup = v),
             Row("Keep clips for", keepFor),
         }, saveFooter);
@@ -507,19 +504,16 @@ sealed class SettingsContent : StackPanel
         current = SettingsPage.Addons;
         Section("Add-ons", new[]
         {
+            Toggle("Session recap (when a game closes, offer its new clips to keep or delete)", s.SessionRecap, v => s.SessionRecap = v),
+            Toggle($"Save as GIF (in Trim, for up to {GifMaker.MaxSeconds:0} seconds)", s.SaveGif, v => s.SaveGif = v),
             Toggle("Save as MP3", s.SaveMp3, v => s.SaveMp3 = v),
             Toggle("Clip converter (H.264, HEVC and AV1 in Trim)", s.ClipConverter, v => s.ClipConverter = v),
         }, Footer("Extras you can turn off to keep the overlay simple. Clips you already made with them stay."));
 
-        var gameToggle = Toggle("Game capture (experimental)", s.GameCapture, v => s.GameCapture = v);
-        gameToggle.IsEnabled = ObsGameCapture.Available;
-        Section("Game capture", new[] { gameToggle }, Footer(ObsGameCapture.Available
-            ? "When you capture one app, Rewind takes each frame straight from the game with OBS Studio's game capture hook, " +
-              "like OBS's Game Capture: exclusive fullscreen works, and nothing on top of the game is recorded. Rewind keeps " +
-              "recording the window until the first game frame arrives. Games with kernel anti-cheat (Valorant, Fortnite, CS2, " +
-              "Easy Anti-Cheat and BattlEye games and more) are never hooked. Server screenshare checks will see OBS's hook in the game."
-            : "Game capture uses OBS Studio's game capture hook. Install OBS Studio (winget install OBSProject.OBSStudio) to turn it on" +
-              (System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.X64 ? "." : " (it also needs the x64 version of Rewind).")));
+        BuildBlurSection();
+        BuildInputsSection();
+        BuildPhoneSection();
+        BuildGameCaptureSection();
 
         current = SettingsPage.General;
         capturingNow = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxWidth = 300, TextAlignment = TextAlignment.Right };
@@ -535,7 +529,6 @@ sealed class SettingsContent : StackPanel
             capturingRow,
         }, Footer("Settings are kept in %APPDATA%\\Rewind."));
 
-        BuildPhoneSection();
         BuildUpdatesSection();
 
         var uninstall = new Button { Content = "Uninstall Rewind…", HorizontalAlignment = HorizontalAlignment.Left };
@@ -587,6 +580,144 @@ sealed class SettingsContent : StackPanel
         building = true; // Build isn't finished yet
         Section("Settings per game", new[] { Row("Add a game that's open", add), list },
             Footer("Used while that game is open. Switching to a game with other settings restarts the replay buffer."));
+    }
+
+    /// Only shown while the add-on above it is on.
+    FrameworkElement OnlyIf(Func<bool> on, FrameworkElement row)
+    {
+        refreshers.Add(() => row.Visibility = on() ? Visibility.Visible : Visibility.Collapsed);
+        return row;
+    }
+
+    /// Asks before Rewind installs someone else's program.
+    bool Ask(string heading, string text, string yes)
+    {
+        var install = new System.Windows.Forms.TaskDialogButton(yes);
+        var page = new System.Windows.Forms.TaskDialogPage
+        {
+            Caption = "Rewind", Heading = heading, Text = text,
+            Buttons = { install, System.Windows.Forms.TaskDialogButton.Cancel },
+        };
+        return System.Windows.Forms.TaskDialog.ShowDialog(new WindowInteropHelper(Window.GetWindow(this)).Handle, page) == install;
+    }
+
+    static string? installing;
+    /// Runs one install at a time and says how it went.
+    async Task<bool> Installing(string what, Func<Task> install, string then)
+    {
+        if (installing != null) return false;
+        installing = what;
+        Refresh();
+        try
+        {
+            await install();
+            Toast.Show($"{what} is ready", then, Sym.Check, Theme.Accent, duration: 6);
+            return true;
+        }
+        catch (Exception e)
+        {
+            Log.Error("installing " + what, e);
+            Toast.Error($"Couldn't install {what}", e);
+            return false;
+        }
+        finally { installing = null; Refresh(); }
+    }
+
+    /// Motion blur: the switch, then f0e blur's download or its settings.
+    void BuildBlurSection()
+    {
+        bool have = F0eBlur.Installed, own = File.Exists(F0eBlur.OwnSettings);
+        var get = new Button();
+        get.Click += async (_, _) =>
+        {
+            if (!Ask("Install f0e blur?", $"Rewind downloads f0e's own installer ({F0eBlur.DownloadSize / 1_000_000} MB, from github.com/f0e/blur) and runs it. " +
+                     "Windows may ask for permission. It's a separate, free program (GPL-3.0) that Rewind runs for you, and you can remove it in Windows' settings.", "Install")) return;
+            await Installing("f0e blur", F0eBlur.Install, "Trim a clip and turn on Motion blur.");
+        };
+        var value = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Width = 28, TextAlignment = TextAlignment.Right };
+        var slider = new Slider { Minimum = 1, Maximum = 100, Width = 180, Value = s.BlurOptions.Strength, TickFrequency = 1, IsSnapToTickEnabled = true, SmallChange = 1, LargeChange = 10 };
+        slider.ValueChanged += (_, _) => s.BlurOptions = s.BlurOptions with { Strength = (int)slider.Value };
+        var strength = new StackPanel { Orientation = Orientation.Horizontal };
+        strength.Children.Add(slider);
+        strength.Children.Add(value);
+        refreshers.Add(() =>
+        {
+            have = F0eBlur.Installed;
+            own = File.Exists(F0eBlur.OwnSettings);
+            value.Text = s.BlurOptions.Strength.ToString();
+            get.Content = installing == "f0e blur" ? "Installing…" : "Install…";
+            get.IsEnabled = installing == null;
+        });
+        bool Mine() => s.Blur && have && !(own && s.BlurOptions.OwnSettings);
+        Section("Motion blur", new[]
+        {
+            Toggle("Motion blur (in Trim)", s.Blur, v => { s.Blur = v; Refresh(); }),
+            OnlyIf(() => s.Blur && !have, Row("Needs f0e blur", get)),
+            OnlyIf(() => s.Blur && have && own, Toggle("Use the blur app's settings", s.BlurOptions.OwnSettings, v => { s.BlurOptions = s.BlurOptions with { OwnSettings = v }; Refresh(); })),
+            OnlyIf(Mine, Row("Strength", strength)),
+            OnlyIf(Mine, Row("Frame rate", Combo(new[] { ("Same as the clip", 0), ("60 fps", 60), ("30 fps", 30) }, s.BlurOptions.Fps, v => s.BlurOptions = s.BlurOptions with { Fps = v }))),
+        }, Footer("Blurs what moves in a clip you trim, with f0e blur (github.com/f0e/blur), a separate program."));
+    }
+
+    /// Record keys and clicks: the switch, then which ones and where they're drawn.
+    void BuildInputsSection()
+    {
+        var chips = new WrapPanel { MaxWidth = 520, HorizontalAlignment = HorizontalAlignment.Left };
+        var order = new[]
+        {
+            InputKeys.One, InputKeys.Two, InputKeys.Three, InputKeys.Four, InputKeys.Five, InputKeys.Tab, InputKeys.Q, InputKeys.W, InputKeys.E, InputKeys.R, InputKeys.T,
+            InputKeys.A, InputKeys.S, InputKeys.D, InputKeys.F, InputKeys.G, InputKeys.Shift, InputKeys.Z, InputKeys.X, InputKeys.C, InputKeys.V, InputKeys.B,
+            InputKeys.Ctrl, InputKeys.Alt, InputKeys.Space,
+        };
+        foreach (var key in order.Concat(InputLabels.Mouse))
+        {
+            var chip = new System.Windows.Controls.Primitives.ToggleButton
+            {
+                Content = key.Label(), IsChecked = (s.InputKeys & key) != 0, MinWidth = 34, Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(0, 0, 6, 6),
+            };
+            chip.Click += (_, _) => s.InputKeys ^= key;
+            chips.Children.Add(chip);
+        }
+        Section("Keys and clicks", new[]
+        {
+            Toggle("Record keys and clicks", s.RecordInputs, v => { s.RecordInputs = v; Refresh(); }),
+            OnlyIf(() => s.RecordInputs, Pad(chips)),
+            OnlyIf(() => s.RecordInputs, Row("Where on the clip", Combo(Enum.GetValues<InputPlace>().Select(p => (p.Label(), p)), s.InputPlace, v => s.InputPlace = v))),
+        }, Footer("Trim can then draw them on the clip. Only the ones you pick, and only while the captured app or something fullscreen is in front. Other keys are never looked at."));
+    }
+
+    /// Game capture: asks to install OBS Studio when it's turned on without it.
+    void BuildGameCaptureSection()
+    {
+        bool x64 = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.X64;
+        var toggle = new CheckBox { Content = "Game capture (experimental)" };
+        toggle.Click += async (_, _) =>
+        {
+            bool on = toggle.IsChecked == true;
+            if (on && !ObsGameCapture.Available)
+            {
+                toggle.IsChecked = false;
+                if (!Ask("Install OBS Studio?", "Game capture uses a part of OBS Studio, which isn't on this PC. Rewind can install it with winget, Windows' own installer. " +
+                         "That accepts OBS Studio's and winget's terms for you, and Windows may ask for permission.", "Install")) return;
+                if (!await Installing("OBS Studio", ObsGameCapture.Install, "Game capture is on.")) return;
+            }
+            s.GameCapture = on;
+            Refresh();
+        };
+        var footer = Footer("");
+        refreshers.Add(() =>
+        {
+            toggle.IsChecked = s.GameCapture && ObsGameCapture.Available;
+            toggle.IsEnabled = x64 && installing == null;
+            footer.Text = installing == "OBS Studio" ? "Installing OBS Studio…"
+                : !x64 ? "Game capture needs the x64 version of Rewind."
+                : "When you capture one app, Rewind takes each frame straight from the game with OBS Studio's game capture hook, " +
+                  "like OBS's Game Capture: exclusive fullscreen works, and nothing on top of the game is recorded. Rewind keeps " +
+                  "recording the window until the first game frame arrives. Games with kernel anti-cheat (Valorant, Fortnite, CS2, " +
+                  "Easy Anti-Cheat and BattlEye games and more) are never hooked. Server screenshare checks will see OBS's hook in the game." +
+                  (ObsGameCapture.Available ? "" : " It needs OBS Studio; turning this on asks to install it.");
+        });
+        Section("Game capture", new[] { Pad(toggle) }, footer);
     }
 
     /// Phone access: the switch, then its QR code and address.

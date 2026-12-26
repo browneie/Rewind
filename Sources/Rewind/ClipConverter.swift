@@ -22,8 +22,10 @@ enum ExportFormat: String, CaseIterable, Identifiable {
         }
     }
 
-    /// What Trim's "Save as" offers, with the Clip converter add-on on or off.
-    static func choices(converter: Bool) -> [ExportFormat] { allCases.filter { converter || $0.codecType == nil } }
+    /// What Trim's "Save as" offers, with the Clip converter and Save as GIF add-ons on or off.
+    static func choices(converter: Bool, gif: Bool) -> [ExportFormat] {
+        allCases.filter { $0 == .original || ($0 == .gif ? gif : converter) }
+    }
 }
 
 /// Re-encodes (part of) a clip into H.264 or HEVC at a chosen quality, on the hardware encoder.
@@ -55,13 +57,18 @@ enum ClipConverter {
     /// With `bitrate` (bits per second), `quality` is ignored: the video is encoded at that average bitrate and
     /// scaled down when it's too low for the clip's size (for fitting a size limit, see ClipSharer).
     /// `audio`: which sound tracks to keep (indexes; nil keeps every one, with their names).
-    /// `inputs`: keys and clicks to draw on the video.
+    /// `inputs`: keys and clicks to draw on the video. `blur`: how strongly to blur it (AppleBlur).
+    /// `picture`: a video of just `range`, starting at 0, to use instead of the clip's own (F0eBlur).
     static func convert(_ source: URL, range: CMTimeRange, format: ExportFormat, quality: Int, to dest: URL,
-                        bitrate: Int? = nil, audio: [Int]? = nil, inputs: InputTrack? = nil, progress: @escaping @MainActor (Double) -> Void) async throws {
+                        bitrate: Int? = nil, audio: [Int]? = nil, inputs: InputOverlay? = nil, blur: Int? = nil, picture: URL? = nil, progress: @escaping @MainActor (Double) -> Void) async throws {
         guard let codec = format.codecType else { throw RewindError("Nothing to convert to.") }
         let asset = AVURLAsset(url: source)
-        guard let vTrack = try await asset.loadTracks(withMediaType: .video).first else {
+        guard let own = try await asset.loadTracks(withMediaType: .video).first else {
             throw RewindError("This clip has no video.")
+        }
+        let film = picture.map { AVURLAsset(url: $0) }
+        guard let vTrack = try await film?.loadTracks(withMediaType: .video).first ?? (film == nil ? own : nil) else {
+            throw RewindError("The blurred clip has no video.")
         }
         let allAudio = try await asset.loadTracks(withMediaType: .audio)
         let aTracks = audio.map { keep in keep.compactMap { allAudio.indices.contains($0) ? allAudio[$0] : nil } } ?? allAudio
@@ -70,9 +77,9 @@ enum ClipConverter {
         let natural = try await vTrack.load(.naturalSize)
         let transform = try await vTrack.load(.preferredTransform)
         let fps = try await vTrack.load(.nominalFrameRate)
-        let sourceBitrate = try await vTrack.load(.estimatedDataRate)
+        let sourceBitrate = try await own.load(.estimatedDataRate)
 
-        if quality >= 100, bitrate == nil, audio == nil, inputs == nil {
+        if quality >= 100, bitrate == nil, audio == nil, inputs == nil, blur == nil, picture == nil {
             let subtype = try await vTrack.load(.formatDescriptions).first.map { CMFormatDescriptionGetMediaSubType($0) }
             let same = switch codec {
             case .h264: subtype == kCMVideoCodecType_H264
@@ -91,13 +98,15 @@ enum ClipConverter {
 
         let reader = try AVAssetReader(asset: asset)
         reader.timeRange = range
+        let filmReader = try film.map { try AVAssetReader(asset: $0) }
+        let vReader = filmReader ?? reader
         let writer = try AVAssetWriter(outputURL: tmp, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true
 
         // Video: decode to YUV, re-encode on the hardware encoder.
         let size = bitrate.map { outputSize(natural, bitrate: $0, fps: Double(fps)) } ?? natural
         var readSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey as String: blur == nil ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_64RGBAHalf,
         ]
         if size != natural { // the decoder scales it down
             readSettings[kCVPixelBufferWidthKey as String] = Int(size.width)
@@ -105,8 +114,8 @@ enum ClipConverter {
         }
         let vOut = AVAssetReaderTrackOutput(track: vTrack, outputSettings: readSettings)
         vOut.alwaysCopiesSampleData = false
-        guard reader.canAdd(vOut) else { throw RewindError("Can't read the video.") }
-        reader.add(vOut)
+        guard vReader.canAdd(vOut) else { throw RewindError("Can't read the video.") }
+        vReader.add(vOut)
         var compression: [String: Any] = [
             AVVideoMaxKeyFrameIntervalDurationKey: 2,
             AVVideoAllowFrameReorderingKey: true, // B-frames: smaller files, fine for a finished clip
@@ -120,12 +129,18 @@ enum ClipConverter {
         }
         if fps > 0 { compression[AVVideoExpectedSourceFrameRateKey] = fps }
         if codec == .h264 { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
-        let vIn = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        var writeSettings: [String: Any] = [
             AVVideoCodecKey: codec,
             AVVideoWidthKey: Int(size.width),
             AVVideoHeightKey: Int(size.height),
             AVVideoCompressionPropertiesKey: compression,
-        ])
+        ]
+        if blur != nil { // from RGB, so it has to be told: BT.709, like everything Rewind records
+            writeSettings[AVVideoColorPropertiesKey] = [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                                                        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                                                        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2]
+        }
+        let vIn = AVAssetWriterInput(mediaType: .video, outputSettings: writeSettings)
         vIn.transform = transform
         vIn.expectsMediaDataInRealTime = false
         guard writer.canAdd(vIn) else { throw RewindError("Can't write \(format.label) at this size.") }
@@ -149,11 +164,21 @@ enum ClipConverter {
         }
         SoundTracks.group(audioInputs, in: writer)
 
-        guard reader.startReading() else { throw reader.error ?? RewindError("Couldn't read the clip.") }
+        var nextFrame: () throws -> CMSampleBuffer? = { vOut.copyNextSampleBuffer() }
+        if let blur {
+            guard #available(macOS 15.4, *) else { throw RewindError("Apple's blur needs macOS 15.4 or newer.") }
+            let blurrer = try AppleBlur(width: Int(size.width), height: Int(size.height), strength: blur)
+            nextFrame = { try blurrer.next { vOut.copyNextSampleBuffer() } }
+        }
+
+        guard filmReader?.startReading() != false, jobs.count == 1 && film != nil || reader.startReading() else {
+            throw reader.error ?? filmReader?.error ?? RewindError("Couldn't read the clip.")
+        }
         guard writer.startWriting() else { throw writer.error ?? RewindError("Couldn't start writing.") }
         writer.startSession(atSourceTime: range.start)
 
         let total = max(range.duration.seconds, 0.001), start = range.start.seconds
+        nonisolated(unsafe) var frameError: Error? // set on the video's queue, read when it's done
         let painter = inputs.map(InputPainter.init)
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             let group = DispatchGroup()
@@ -165,7 +190,11 @@ enum ClipConverter {
                 input.requestMediaDataWhenReady(on: DispatchQueue(label: "rewind.convert.\(i)")) {
                     guard !finished else { return }
                     while input.isReadyForMoreMediaData {
-                        var next = output.copyNextSampleBuffer()
+                        var next: CMSampleBuffer?
+                        if isVideo {
+                            do { next = try nextFrame() } catch { frameError = error }
+                            if film != nil { next = next?.moved(by: range.start) }
+                        } else { next = output.copyNextSampleBuffer() }
                         if isVideo, let painter, let s = next, let frame = s.imageBuffer {
                             next = painter.paint(frame, at: s.presentationTimeStamp.seconds).flatMap { s.with(image: $0) }
                         }
@@ -185,7 +214,8 @@ enum ClipConverter {
             group.notify(queue: .global()) { done.resume() }
         }
 
-        if reader.status == .failed { writer.cancelWriting(); throw reader.error ?? RewindError("Reading the clip failed.") }
+        if let frameError { writer.cancelWriting(); throw frameError }
+        for r in [reader, vReader] where r.status == .failed { writer.cancelWriting(); throw r.error ?? RewindError("Reading the clip failed.") }
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? RewindError("Writing the new file failed.") }
         try FileManager.default.moveItem(at: tmp, to: dest)
@@ -207,6 +237,14 @@ enum ClipConverter {
 }
 
 extension CMSampleBuffer {
+    /// The same picture, `time` later.
+    func moved(by time: CMTime) -> CMSampleBuffer? {
+        var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: presentationTimeStamp + time, decodeTimeStamp: .invalid)
+        var out: CMSampleBuffer?
+        CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: self, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleBufferOut: &out)
+        return out
+    }
+
     /// The same moment with another picture.
     func with(image: CVPixelBuffer) -> CMSampleBuffer? {
         var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: presentationTimeStamp, decodeTimeStamp: .invalid)

@@ -8,7 +8,7 @@ namespace Rewind;
 /// Everything saved while a game was open, shown when it closes.
 sealed record Recap(string Game, List<ClipItem> Clips);
 
-/// Settings → Saving → Session recap: the clips from the game you just closed, to keep or delete.
+/// Settings → Add-ons → Session recap: the clips from the game you just closed, to keep or delete.
 sealed class RecapView : Border
 {
     readonly Recap recap;

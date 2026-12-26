@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return .terminateLater
     }
 
-    func applicationWillTerminate(_ notification: Notification) { LongReplay.removeLeftovers() }
+    func applicationWillTerminate(_ notification: Notification) { LongReplay.removeLeftovers(); F0eBlur.stop() }
 
     private func registerHotkeys(reportConflicts: Bool) {
         let bindings: [(Hotkey, () -> Void)] = HotkeyAction.allCases.map { action in

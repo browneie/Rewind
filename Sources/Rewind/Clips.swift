@@ -345,6 +345,10 @@ final class ClipPreview: ObservableObject {
     /// The keys and clicks noted during the clip, and whether to draw them on what Trim saves.
     @Published private(set) var inputs: InputTrack?
     @Published var drawInputs = false
+    /// Whether to blur what Trim saves (Settings → Add-ons → Motion blur). Remembered while Rewind is open.
+    @Published var addBlur = false
+    /// What's being done to the clip that `convertProgress` is about.
+    @Published private(set) var converting = ""
     /// The parts of the clip that were also saved as replays.
     @Published private(set) var marks: ClipMarks?
 
@@ -511,12 +515,14 @@ final class ClipPreview: ObservableObject {
         let format = exportFormat
         let choice = soundChoice, names = soundNames, volumes = soundVolumes
         if format == .gif { saveGIF(source, range: range); return }
-        if drawInputs, let inputs {
+        let keys = drawInputs ? inputs.map { InputOverlay(track: $0, keys: Settings.shared.inputKeys, place: Settings.shared.inputPlace) } : nil
+        let blur = addBlur && Settings.shared.blur ? Settings.shared.blurOptions : nil
+        if keys != nil || blur != nil {
             Task {
-                // Drawing on it means re-encoding: "Original" keeps the clip's own format and bitrate.
+                // Changing the picture means re-encoding: "Original" keeps the clip's own format and bitrate.
                 let same = await SoundTracks.isHEVC(source.url) ? ExportFormat.hevc : .h264
                 convert(source, range: range, format: format == .original ? same : format, sound: choice, names: names, volumes: volumes,
-                        inputs: inputs, original: format == .original)
+                        inputs: keys, blur: blur, original: format == .original)
             }
             return
         }
@@ -577,19 +583,27 @@ enum ClipTrimmer {
 extension ClipPreview {
     /// Re-encodes the trimmed range (or the whole clip, if the handles weren't moved) into a new file.
     fileprivate func convert(_ source: ClipItem, range: CMTimeRange, format: ExportFormat, sound: [Int]?, names: [String], volumes: [Int: Int],
-                             inputs: InputTrack? = nil, original: Bool = false) {
+                             inputs: InputOverlay? = nil, blur: BlurOptions? = nil, original: Bool = false) {
         isSavingTrim = true
         convertProgress = 0
+        converting = blur != nil ? "Blurring" : inputs != nil ? "Drawing your keys" : "Converting to \(format.label)"
         let quality = original ? 100 : exportQuality
         Task {
             let duration = (try? await AVURLAsset(url: source.url).load(.duration).seconds) ?? range.duration.seconds
             let whole = range.start.seconds < 0.05 && range.end.seconds > duration - 0.05
             let dest = ClipTrimmer.outputURL(for: source.url, label: ((whole ? [] : ["trimmed"]) + (original ? [] : [format.label])
-                + (inputs != nil ? ["keys"] : [])).joined(separator: ", "))
+                + (inputs != nil ? ["keys"] : []) + (blur != nil ? ["blur"] : [])).joined(separator: ", "))
             do {
+                let convert = { (from: URL, picture: URL?, done: Double) in
+                    try await ClipConverter.convert(from, range: range, format: format, quality: quality, to: dest, inputs: inputs,
+                                                    blur: blur?.kind == .apple ? blur?.strength : nil, picture: picture) { p in
+                        ClipPreview.shared.convertProgress = done + p * (1 - done)
+                    }
+                }
                 let run = { (from: URL) in
-                    try await ClipConverter.convert(from, range: range, format: format, quality: quality, to: dest, inputs: inputs) { p in
-                        ClipPreview.shared.convertProgress = p
+                    guard let blur, blur.kind == .f0e else { return try await convert(from, nil, 0) }
+                    try await F0eBlur.render(source.url, range: range, options: blur, progress: { ClipPreview.shared.convertProgress = $0 * 0.9 }) {
+                        try await convert(from, $0, 0.9)
                     }
                 }
                 if let sound { try await Self.withSound(sound, names: names, volumes: volumes, of: source.url, run) } else { try await run(source.url) }
@@ -824,7 +838,7 @@ struct SaveAsRow: View {
             if let p = preview.convertProgress {
                 HStack(spacing: Theme.s(8)) {
                     ProgressView(value: p).tint(Theme.accent).frame(maxWidth: .infinity)
-                    Text("\(preview.exportFormat == .gif ? "Making the GIF" : preview.drawInputs ? "Drawing your keys" : "Converting to \(preview.exportFormat.label)")… \(Int(p * 100))%")
+                    Text("\(preview.exportFormat == .gif ? "Making the GIF" : preview.converting)… \(Int(p * 100))%")
                         .font(Theme.font(10.5)).foregroundStyle(.secondary).monospacedDigit()
                 }
             } else {
@@ -844,9 +858,12 @@ struct SaveAsRow: View {
                     if !preview.sounds.isEmpty { soundRow }
                     ForEach(preview.sounds.filter { preview.soundsOn.contains($0.track) }) { volumeRow($0) }
                     if preview.inputs != nil { keysRow }
+                    if settings.blur { blurRow }
                 }
                 Text(preview.exportFormat == .gif
                      ? "Drag the handles around up to \(Int(GifMaker.maxSeconds)) seconds, then click Trim. GIFs have no sound; the original is kept."
+                     : settings.blur && preview.addBlur
+                     ? "Drag the yellow handles, then click Trim. Blurring takes a while, about 10 seconds for each second of a big clip; the original is kept."
                      : preview.drawInputs && preview.exportFormat == .original
                      ? "Drag the yellow handles, then click Trim. Drawing the keys re-encodes the video at its own quality; the original is kept."
                      : preview.exportFormat == .original
@@ -863,7 +880,7 @@ struct SaveAsRow: View {
             Text("Save as").font(Theme.font(10.5, .semibold)).foregroundStyle(.secondary).lineLimit(1)
                 .frame(width: labelWidth, alignment: .leading)
             HStack(spacing: Theme.s(3)) {
-                ForEach(ExportFormat.choices(converter: settings.clipConverter)) { f in formatButton(f) }
+                ForEach(settings.exportFormats) { f in formatButton(f) }
             }
         }
     }
@@ -945,6 +962,14 @@ struct SaveAsRow: View {
             Text("Keys").font(Theme.font(10.5, .semibold)).foregroundStyle(.secondary).frame(width: labelWidth, alignment: .leading)
             pill("Show keys and clicks", on: preview.drawInputs) { preview.drawInputs.toggle() }
                 .help("Draws the keys and mouse buttons you pressed on the saved clip")
+        }
+    }
+
+    private var blurRow: some View {
+        HStack(spacing: Theme.s(8)) {
+            Text("Blur").font(Theme.font(10.5, .semibold)).foregroundStyle(.secondary).frame(width: labelWidth, alignment: .leading)
+            pill("Motion blur", on: preview.addBlur) { preview.addBlur.toggle() }
+                .help("Blurs what moves in the saved clip. How much is in Settings, Add-ons")
         }
     }
 

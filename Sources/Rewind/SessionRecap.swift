@@ -3,7 +3,7 @@ import SwiftUI
 /// Everything saved while a game was open, shown when it closes.
 struct Recap: Equatable { let game: String; let clips: [ClipItem] }
 
-/// Settings → Saving → Session recap: the clips from the game you just closed, to keep or delete.
+/// Settings → Add-ons → Session recap: the clips from the game you just closed, to keep or delete.
 struct RecapView: View {
     let recap: Recap
     let done: () -> Void

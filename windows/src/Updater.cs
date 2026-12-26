@@ -207,6 +207,14 @@ sealed class Updater
         Toast.Show("Couldn't update Rewind", message, Sym.Warning, Theme.Orange, duration: 8);
     }
 
+    public static async Task Fetch(Uri url, string file)
+    {
+        using var res = await Download.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+        res.EnsureSuccessStatusCode();
+        await using var output = File.Create(file);
+        await res.Content.CopyToAsync(output);
+    }
+
     /// Downloads into a fresh temporary folder and checks the installer; returns its path.
     static async Task<string> DownloadAndVerify(Release release)
     {
@@ -216,13 +224,7 @@ sealed class Updater
         {
             var file = Path.Combine(work, InstallerName(release.Version));
             if (release.InstallerUrl.IsFile) File.Copy(release.InstallerUrl.LocalPath, file);
-            else
-            {
-                using var res = await Download.GetAsync(release.InstallerUrl, HttpCompletionOption.ResponseHeadersRead);
-                res.EnsureSuccessStatusCode();
-                await using var output = File.Create(file);
-                await res.Content.CopyToAsync(output);
-            }
+            else await Fetch(release.InstallerUrl, file);
             Verify(file, release.Version);
             return file;
         }

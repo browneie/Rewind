@@ -20,8 +20,9 @@ static class ClipConverter
 
     public static string Word(int quality) => QualityWords.LastOrDefault(w => quality >= w.At).Word ?? QualityWords[0].Word;
 
-    /// What Trim's "Save as" offers, with the Clip converter add-on on or off. AV1 needs a graphics card that can encode it.
-    public static IEnumerable<ExportFormat> Formats(bool converter) => Enum.GetValues<ExportFormat>().Where(f => converter || f.Codec() == null);
+    /// What Trim's "Save as" offers, with the Clip converter and Save as GIF add-ons on or off. AV1 needs a graphics card that can encode it.
+    public static IEnumerable<ExportFormat> Formats(bool converter, bool gif) =>
+        Enum.GetValues<ExportFormat>().Where(f => f == ExportFormat.Original || (f == ExportFormat.Gif ? gif : converter));
 
     public const string Av1Needs = "AV1 needs a graphics card that can encode it (NVIDIA RTX 40 series, AMD Radeon RX 7000, Intel Arc or newer).";
 
@@ -45,8 +46,12 @@ static class ClipConverter
 
     public static Task<double> ConvertAsync(string source, double start, double end, ExportFormat format, int quality, string dest,
                                             Action<double> progress, int[]? audio = null, IReadOnlyDictionary<int, int>? volumes = null,
-                                            InputTrack? inputs = null) =>
-        Task.Run(() => Convert(source, start, end, format, quality, dest, progress, audio: audio, volumes: volumes, inputs: inputs));
+                                            InputOverlay? inputs = null, BlurOptions? blur = null) => Task.Run(() =>
+    {
+        double Run(string? picture, double done) => Convert(source, start, end, format, quality, dest, p => progress(done + p * (1 - done)),
+                                                            audio: audio, volumes: volumes, inputs: inputs, picture: picture);
+        return blur == null ? Run(null, 0) : F0eBlur.Render(source, start, end, blur, p => progress(p * 0.9), picture => Run(picture, 0.9));
+    });
 
     /// `start` and `end` are in seconds of the clip as it's shown (edit lists applied). Returns the new length.
     /// At 100 ("original") a clip already in `format` is cut without re-encoding, exactly like Trim.
@@ -54,17 +59,20 @@ static class ClipConverter
     /// (for fitting a size limit, see ClipSharer).
     /// `audio`: which sound tracks to keep, as from ClipAudio.Choose (null keeps them all).
     /// `inputs`: keys and clicks to draw on the video.
+    /// `picture`: a video of just `start` to `end`, starting at 0, to use instead of the clip's own (F0eBlur).
     public static double Convert(string source, double start, double end, ExportFormat format, int quality, string dest,
                                  Action<double> progress, int? bitrate = null, int[]? audio = null,
-                                 IReadOnlyDictionary<int, int>? volumes = null, InputTrack? inputs = null)
+                                 IReadOnlyDictionary<int, int>? volumes = null, InputOverlay? inputs = null, string? picture = null)
     {
         var codec = format.Codec() ?? throw new RewindException("Nothing to convert to.");
         var r = Mp4Reader.Open(source);
-        var v = r.Video ?? throw new RewindException("This clip has no video.");
+        var own = r.Video ?? throw new RewindException("This clip has no video.");
+        var v = picture == null ? own : Mp4Reader.Open(picture).Video ?? throw new RewindException("The blurred clip has no video.");
         if (v.Count == 0) throw new RewindException("This clip's video can't be read.");
-        end = Math.Min(end, v.PresentedDuration);
+        double at0 = picture == null ? 0 : start; // where in the clip the video starts
+        end = Math.Min(end, at0 + v.PresentedDuration);
         if (end <= start) throw new RewindException("Choose a part to keep first.");
-        if (quality >= 100 && bitrate == null && v.Codec == codec && inputs == null)
+        if (quality >= 100 && bitrate == null && v.Codec == codec && inputs == null && picture == null)
         {
             double len = ClipTrimmer.Trim(source, start, end, dest, audio, volumes);
             progress(1);
@@ -74,11 +82,11 @@ static class ClipConverter
             throw new RewindException("This PC's graphics card can't encode AV1. " + Av1Needs);
 
         int fps = (int)Math.Clamp(Math.Round((v.Count - 1) / Math.Max(v.MediaDuration, 0.001)), 1, 360);
-        double sourceBps = v.Sizes.Sum(x => (long)x) * 8 / Math.Max(v.MediaDuration, 0.001);
-        int rate = bitrate is { } fixedRate ? Math.Max(fixedRate, 100_000) : TargetBitrate(sourceBps, v.Codec, codec, quality);
+        double sourceBps = own.Sizes.Sum(x => (long)x) * 8 / Math.Max(own.MediaDuration, 0.001);
+        int rate = bitrate is { } fixedRate ? Math.Max(fixedRate, 100_000) : TargetBitrate(sourceBps, own.Codec, codec, quality);
 
-        var (k, f, e) = Span(v, start, end);
-        double shownFrom = v.Presented(f), length = Math.Min(end, v.Presented(e - 1) + 1.0 / fps) - shownFrom;
+        var (k, f, e) = Span(v, start - at0, end - at0);
+        double first = v.Presented(f), length = Math.Min(end - at0, v.Presented(e - 1) + 1.0 / fps) - first, shownFrom = at0 + first;
         double Raw(int i) => (v.Dts[i] - v.Dts[0]) / (double)v.Timescale;
 
         var dir = Path.GetDirectoryName(dest)!;
@@ -110,9 +118,9 @@ static class ClipConverter
                     try
                     {
                         using var painter = inputs == null ? null : new InputPainter(gpu, inputs, v.Width, v.Height);
-                        Decode(gpu, source, v, Raw, k, f, e, shownFrom, length, (nv12, i, shown) =>
+                        Decode(gpu, picture ?? source, v, Raw, k, f, e, first, length, (nv12, i, shown) =>
                         {
-                            painter?.Paint(nv12, v.Presented(i));
+                            painter?.Paint(nv12, at0 + v.Presented(i));
                             WaitFor(() => enc.Pending <= 3);
                             enc.Encode(nv12, (long)Math.Round(shown * Clock.Second));
                         }, progress);

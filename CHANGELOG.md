@@ -7,7 +7,9 @@ What changed for users, newest first. Full notes are on the [releases page](http
 - A new overlay layout, **Text**: plain words down the left over a soft blur, without dimming the game. Settings, your clips and the player open in the middle. Pick it in Settings → Overlay.
 - With long replays on, turning Instant Replay off saves everything it recorded as one clip per unbroken stretch. The replays you saved along the way are highlighted under the player; click one to jump to it. Before, that footage was deleted. When there's nothing to save, Rewind now says why.
 - Long replays also count a game in a window when it has its own settings in Rewind or, on Windows, when Windows knows it as a game. Before, on Windows it had to fill the screen.
-- Settings has an **Add-ons** page, where you can turn off **Save as MP3** and the **Clip converter** (H.264 and HEVC in Trim) if you don't use them. On Windows, game capture through OBS Studio moved there from Capture.
+- Settings has an **Add-ons** page for everything extra: motion blur, keys and clicks, phone access, session recap, save as GIF, save as MP3 and the clip converter. An add-on's own settings open under it when you turn it on. On Windows, game capture through OBS Studio is there too, and Rewind can install OBS Studio for you.
+- **Motion blur** in Trim. The Mac has Apple's own (macOS 15.4 or newer) or f0e's blur; Windows has f0e's. Rewind downloads f0e's blur when you ask for it. Off by default.
+- Keys and clicks: pick which keys and mouse buttons are recorded and drawn, now also 1 to 5, Tab, Alt or Option, T, G, Z to B and the middle and side buttons, and where on the clip they go.
 - After an update, the overlay shows what's new the first time you open it.
 - Windows: a new look for the installer, with everything on one page: tick **Start with Windows** or **Desktop shortcut** and click Install. It no longer asks for a folder.
 - Mac: with a headset that has a microphone, app sound tracks could hold the headset's microphone instead of the app, even with "Record microphone" off. Now they only ever hold the app.

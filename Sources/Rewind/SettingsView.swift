@@ -36,7 +36,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .saving: return s.autoCleanup ? "\(s.cleanupDays) days" : "Keep all"
         case .overlay: return s.overlayLayout.name
         case .hotkeys: return s.hotkey(.toggleOverlay).isSet ? s.hotkey(.toggleOverlay).display : "—"
-        case .addons: return "\([s.saveMP3, s.clipConverter].filter { $0 }.count) on"
+        case .addons: return "\([s.blur, s.recordInputs, s.phoneAccess, s.sessionRecap, s.saveGIF, s.saveMP3, s.clipConverter].filter { $0 }.count) on"
         case .general: return "v" + Updater.shared.currentVersion
         }
     }
@@ -520,11 +520,6 @@ struct SettingsPageView: View {
                   options: VideoCodec.allCases.map { ($0, $0.short) }, selection: $s.codec)
         ToggleRow(title: "Show mouse cursor", isOn: $s.showCursor)
         if !videoNotes.isEmpty { Note(text: videoNotes) }
-        ToggleRow(title: "Record keys and clicks", hint: "Trim can then draw them on the clip", isOn: $s.recordInputs)
-            .onChange(of: s.recordInputs) { _, on in if on { CGRequestListenEventAccess() } }
-        if s.recordInputs {
-            Note(text: "Only Q W E R A S D F, Shift, Control, Space and the mouse buttons, and only while a game is in front. Other keys are never looked at. If macOS asks, allow Rewind under Input Monitoring.")
-        }
         gameRows
     }
 
@@ -657,7 +652,6 @@ struct SettingsPageView: View {
                 SButton(title: "Choose…", action: chooseBackup)
             }
         }
-        ToggleRow(title: "Session recap", hint: "When a game closes, offers its new clips to keep or delete", isOn: $s.sessionRecap)
         ToggleRow(title: "Delete old clips automatically", hint: "Favourites and renamed clips are kept", isOn: $s.autoCleanup)
         ChoiceRow(title: "Keep clips for", options: Cleanup.dayOptions.map { ($0, "\($0)d") }, selection: $s.cleanupDays)
             .disabled(!s.autoCleanup).opacity(s.autoCleanup ? 1 : 0.4)
@@ -767,6 +761,19 @@ struct SettingsPageView: View {
     // MARK: Add-ons
 
     @ViewBuilder private var addons: some View {
+        ToggleRow(title: "Motion blur", hint: "Adds Blur to Trim", isOn: $s.blur.animation(.easeOut(duration: 0.15)))
+        if s.blur { Under { BlurRows() } }
+        ToggleRow(title: "Record keys and clicks", hint: "Trim can then draw them on the clip", isOn: $s.recordInputs.animation(.easeOut(duration: 0.15)))
+            .onChange(of: s.recordInputs) { _, on in if on { CGRequestListenEventAccess() } }
+        if s.recordInputs { Under { InputRows() } }
+        ToggleRow(title: "Phone access", hint: "Watch and download clips on a phone on the same Wi-Fi", isOn: $s.phoneAccess.animation(.easeOut(duration: 0.15)))
+            .onChange(of: s.phoneAccess) { _, on in
+                if on, s.phoneKey.isEmpty { s.phoneKey = PhoneServer.newKey() }
+                PhoneServer.shared.update()
+            }
+        if s.phoneAccess { Under { PhoneRows() } }
+        ToggleRow(title: "Session recap", hint: "When a game closes, offers its new clips to keep or delete", isOn: $s.sessionRecap)
+        ToggleRow(title: "Save as GIF", hint: "Adds GIF to Save as in Trim, for up to \(Int(GifMaker.maxSeconds)) seconds", isOn: $s.saveGIF)
         ToggleRow(title: "Save as MP3", hint: "A button that saves a clip's sound", isOn: $s.saveMP3)
         ToggleRow(title: "Clip converter", hint: "Adds H.264 and HEVC to Save as in Trim", isOn: $s.clipConverter)
         Note(text: "Extras you can turn off to keep the overlay simple. Clips you already made with them stay.")
@@ -787,12 +794,6 @@ struct SettingsPageView: View {
         if c.isCapturing {
             SRow(title: "Capturing now", hint: c.captureInfo) { EmptyView() }
         }
-        ToggleRow(title: "Phone access", hint: "Watch and download clips on a phone on the same Wi-Fi", isOn: $s.phoneAccess)
-            .onChange(of: s.phoneAccess) { _, on in
-                if on, s.phoneKey.isEmpty { s.phoneKey = PhoneServer.newKey() }
-                PhoneServer.shared.update()
-            }
-        if s.phoneAccess { PhoneRows() }
         SRow(title: "Version") { Text(u.currentVersion).font(valueFont).foregroundStyle(st.value) }
         ToggleRow(title: "Check for updates when Rewind starts", isOn: $s.checkForUpdates)
         SRow(title: "Updates", hint: updateStatus) { updateButton }
@@ -984,6 +985,88 @@ private struct StorageRows: View {
             }
         }
         .onAppear { if !storage.isShrinking { storage.measure() } }
+    }
+}
+
+/// An add-on's own settings, set in under its switch.
+private struct Under<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @Environment(\.settingsStyle) private var st
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0, content: content)
+            .padding(.leading, 16)
+            .overlay(alignment: .leading) { Rectangle().fill(st.fill.opacity(0.6)).frame(width: 2).padding(.vertical, 6) }
+            .transition(.opacity)
+    }
+}
+
+private struct BlurRows: View {
+    @ObservedObject private var s = Settings.shared
+    @ObservedObject private var download = BlurDownload.shared
+
+    var body: some View {
+        ChoiceRow(title: "Blur", options: [(.apple, "Apple blur"), (.f0e, "f0e blur")], selection: $s.blurOptions.kind, list: true)
+        if s.blurOptions.kind == .apple {
+            strength
+            Note(text: appleWorks ? "Built into macOS, nothing to download. It can smear the score and hotbar when the camera turns fast."
+                 : "Needs macOS 15.4 or newer. Use f0e blur on this one.")
+        } else if !F0eBlur.supported {
+            Note(text: "f0e blur only runs on Macs with Apple silicon.")
+        } else if !download.installed {
+            SRow(title: "Download f0e blur", hint: "\(ByteCountFormatter.string(fromByteCount: F0eBlur.size, countStyle: .file)) from its GitHub page, about 350 MB once unpacked") {
+                SButton(title: download.busy ? "Downloading…" : "Download") { download.install() }.disabled(download.busy).opacity(download.busy ? 0.4 : 1)
+            }
+            note
+        } else {
+            let own = FileManager.default.fileExists(atPath: F0eBlur.ownSettings.path)
+            if own { ToggleRow(title: "Use the blur app's settings", hint: "The look you set up in f0e's own app", isOn: $s.blurOptions.ownSettings) }
+            if !own || !s.blurOptions.ownSettings {
+                strength
+                ChoiceRow(title: "Frame rate", options: [(0, "Same as the clip"), (60, "60"), (30, "30")], selection: $s.blurOptions.fps)
+            }
+            SRow(title: "f0e blur is downloaded") { SButton(title: "Remove") { download.remove() } }
+            note
+        }
+    }
+
+    private var appleWorks: Bool { if #available(macOS 15.4, *) { true } else { false } }
+    private var strength: some View {
+        SliderRow(title: "Strength", hint: "\(s.blurOptions.strength)",
+                  value: Binding(get: { Double(s.blurOptions.strength) }, set: { s.blurOptions.strength = Int($0.rounded()) }), range: 1...100)
+    }
+    private var note: some View {
+        Note(text: "A separate program by f0e (github.com/f0e/blur, GPL-3.0) that Rewind runs for you. It keeps the score and hotbar sharper than Apple's.")
+    }
+}
+
+/// Which keys are noted, and where Trim draws them.
+private struct InputRows: View {
+    @ObservedObject private var s = Settings.shared
+    @Environment(\.settingsStyle) private var st
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            RowLabel(title: "Keys and clicks", hint: "Click the ones to record and draw")
+            FlowLayout(spacing: 6) {
+                ForEach([InputKey.one, .two, .three, .four, .five, .tab, .q, .w, .e, .r, .t, .a, .s, .d, .f, .g, .shift, .z, .x, .c, .v, .b, .ctrl, .alt, .space] + InputKey.mouse, id: \.self) { key in
+                    let on = s.inputKeys & key.bit != 0
+                    Button { s.inputKeys ^= key.bit } label: {
+                        Text(key.label).font(valueFont).fontWeight(on ? .bold : .regular).foregroundStyle(on ? st.selectedText : st.value)
+                            .frame(minWidth: 14).padding(.horizontal, 8).padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: st.radius).fill(on ? st.fill : .clear))
+                            .overlay(RoundedRectangle(cornerRadius: st.radius).strokeBorder(st.line))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+        }
+        .padding(.vertical, 13)
+        .overlay(alignment: .bottom) { Rectangle().fill(st.rowLine).frame(height: 1) }
+        ChoiceRow(title: "Where on the clip", options: InputPlace.allCases.map { ($0, $0.label) }, selection: $s.inputPlace, list: true)
+        Note(text: "Only the ones you pick here, and only while a game is in front. Other keys are never looked at. If macOS asks, allow Rewind under Input Monitoring.")
     }
 }
 

@@ -134,6 +134,7 @@ sealed class Controller
     {
         var r = InputRecorder.Shared;
         if (!settings.RecordInputs || !IsCapturing) { r.Stop(); return; }
+        r.Keys = settings.InputKeys;
         r.Keep(settings.LongReplay ? 86_400 : settings.ReplaySeconds, recordingClock);
         r.Watching = !overlayVisible && InputRecorder.GameInFront(settings.CaptureAppId);
         r.Start();

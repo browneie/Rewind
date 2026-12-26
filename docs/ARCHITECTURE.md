@@ -39,6 +39,7 @@ File names are the same in both apps unless shown.
 | Editing | `ClipConverter`, `Sound.swift`, `GifMaker.swift`, `SaveFrame.swift`, `SaveMP3.swift` / `Pictures.cs`, `SaveMp3.cs` | convert, mix sounds, GIF, frame, MP3 |
 | | `MP3Encoder`, `MP3Tables` | the MP3 encoder, the same in both |
 | Sharing | `Share`, `DragOut`, `PhoneServer` | copying at a size limit, dragging out, the phone page |
+| Motion blur | `Blur` | Apple's blur (Mac), and running f0e's blur, a separate program, on the part you trim |
 | Keys on clips | `InputLog` | noting keys while a game is in front, drawing them |
 | Overlay | `Overlay`, `Toast`, `Theme`, `ColorWheel`, `SessionRecap`, `WhatsNew`; Mac: `Layouts.swift`; Windows: `Backdrop` | the overlay, its five layouts, notices |
 | Upkeep | `Updater`, `Uninstaller`, `Log`, `Hotkeys` | |

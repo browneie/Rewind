@@ -303,6 +303,11 @@ sealed class Settings : INotifyPropertyChanged
         public bool SessionRecap { get; set; } = true;
         public bool SaveMp3 { get; set; } = true;
         public bool ClipConverter { get; set; } = true;
+        public bool SaveGif { get; set; } = true;
+        public InputKeys InputKeys { get; set; } = InputLabels.Usual;
+        public InputPlace InputPlace { get; set; }
+        public bool Blur { get; set; }
+        public BlurOptions BlurOptions { get; set; } = new();
         public bool PhoneAccess { get; set; }
         public string PhoneKey { get; set; } = "";
         public string? NotesSeen { get; set; }
@@ -434,19 +439,20 @@ sealed class Settings : INotifyPropertyChanged
     public bool CheckForUpdates { get => d.CheckForUpdates; set => Set(d.CheckForUpdates, value, v => d.CheckForUpdates = v); }
     /// Note keys and clicks while a game is in front (InputRecorder).
     public bool RecordInputs { get => d.RecordInputs; set => Set(d.RecordInputs, value, v => d.RecordInputs = v); }
+    /// Which ones, and where they're drawn.
+    public InputKeys InputKeys { get => d.InputKeys; set => Set(d.InputKeys, value, v => d.InputKeys = v); }
+    public InputPlace InputPlace { get => d.InputPlace; set => Set(d.InputPlace, value, v => d.InputPlace = v); }
+    /// Motion blur in Trim.
+    public bool Blur { get => d.Blur; set => Set(d.Blur, value, v => d.Blur = v); }
+    public BlurOptions BlurOptions { get => d.BlurOptions; set => Set(d.BlurOptions, value, v => d.BlurOptions = v); }
     /// Offer a game's new clips for review when it closes.
     public bool SessionRecap { get => d.SessionRecap; set => Set(d.SessionRecap, value, v => d.SessionRecap = v); }
-    /// Add-ons: the MP3 button, and converting in Trim.
+    /// Add-ons: the MP3 button, and what Trim saves as.
     public bool SaveMp3 { get => d.SaveMp3; set => Set(d.SaveMp3, value, v => d.SaveMp3 = v); }
-    public bool ClipConverter
-    {
-        get => d.ClipConverter;
-        set => Set(d.ClipConverter, value, v =>
-        {
-            d.ClipConverter = v;
-            if (!Rewind.ClipConverter.Formats(v).Contains(d.ExportFormat)) d.ExportFormat = ExportFormat.Original;
-        });
-    }
+    public bool ClipConverter { get => d.ClipConverter; set => Set(d.ClipConverter, value, v => { d.ClipConverter = v; CheckExportFormat(); }); }
+    public bool SaveGif { get => d.SaveGif; set => Set(d.SaveGif, value, v => { d.SaveGif = v; CheckExportFormat(); }); }
+    public IEnumerable<ExportFormat> ExportFormats => Rewind.ClipConverter.Formats(d.ClipConverter, d.SaveGif);
+    void CheckExportFormat() { if (!ExportFormats.Contains(d.ExportFormat)) d.ExportFormat = ExportFormat.Original; }
     /// Phone access, and the secret in its address.
     public bool PhoneAccess { get => d.PhoneAccess; set => Set(d.PhoneAccess, value, v => d.PhoneAccess = v); }
     /// The newest version whose changes were shown (WhatsNew). null when Rewind was used before it kept track.

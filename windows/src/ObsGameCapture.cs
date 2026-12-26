@@ -9,7 +9,7 @@ using DxgiFormat = Vortice.DXGI.Format;
 
 namespace Rewind;
 
-/// Game capture (Settings → Capture, off by default), through OBS Studio's game capture hook, the way OBS's own
+/// Game capture (Settings → Add-ons, off by default), through OBS Studio's game capture hook, the way OBS's own
 /// Game Capture source drives it. Rewind runs OBS's injector to load graphics-hook64.dll (or 32) from the OBS
 /// install into the game, hands it the Present offsets OBS's get-graphics-offsets helper finds, and copies the
 /// texture the hook shares. OBS's hook copies Direct3D 9/10/11/12, OpenGL and Vulkan games.
@@ -71,6 +71,20 @@ sealed class ObsGameCapture : IDisposable
 
     /// OBS is installed and this is x64 Rewind (ARM64 Rewind can't hook x64 or x86 games).
     public static bool Available => RuntimeInformation.ProcessArchitecture == Architecture.X64 && ObsDir != null;
+
+    /// Installs OBS Studio with Windows' own package manager, in a window that shows how far it is. The user has said yes.
+    public static async Task Install()
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo("winget",
+                "install --id OBSProject.OBSStudio --exact --source winget --accept-package-agreements --accept-source-agreements") { UseShellExecute = true })!;
+            await p.WaitForExitAsync();
+            Log.Info($"winget ended with 0x{p.ExitCode:X8}");
+        }
+        catch (System.ComponentModel.Win32Exception) { throw new RewindException("This PC doesn't have winget. Get OBS Studio from obsproject.com instead."); }
+        if (!Available) throw new RewindException("OBS Studio wasn't installed. You can also get it from obsproject.com.");
+    }
 
     // MARK: Starting
 

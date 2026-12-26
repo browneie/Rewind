@@ -133,6 +133,7 @@ enum SelfTest {
         if !testTwins(dir: dir) { failed = true }
         if !testMarks(dir: dir) { failed = true }
         if !testSessionNote() { failed = true }
+        if !testBlurRules() { failed = true }
         if !testBackup(dir: dir) { failed = true }
         if !testRename(dir: dir) { failed = true }
         if !testMP3(recURL, dir: dir) { failed = true }
@@ -152,6 +153,16 @@ enum SelfTest {
         if track.mask(at: 1.2) != 0 || track.mask(at: 1.25) != w || track.mask(at: 9) != 0 { print("FAIL inputs: wrong keys at a time"); ok = false }
         if part?.changes != [.init(t: 0, mask: w), .init(t: 0.5, mask: w | click)] || track.part(from: 4, to: 5) != nil { print("FAIL inputs: trimming"); ok = false }
 
+        // Notes with only the first 13 keys are what earlier versions wrote; Forward is the last one there is.
+        if InputKey.usual != 8191 || InputTrack([.init(t: 0, mask: InputKey.forward.bit)]).text != "0.8vn08w" { print("FAIL inputs: bits"); ok = false }
+        for (keys, want) in inputLayouts {
+            let l = InputLayout(keys.reduce(0) { $0 | $1.bit })
+            let got = l.keys.map { "\($0.key):\(Int($0.x)),\(Int($0.y)),\(Int($0.width))" }.joined(separator: " ") + " \(Int(l.columns))x\(Int(l.rows))" + (l.mouse ? " mouse" : "")
+            if got != want { print("FAIL inputs: laid out as \(got), not \(want)"); ok = false }
+        }
+        let corners = InputPlace.allCases.map { $0.corner(CGSize(width: 20, height: 10), in: CGSize(width: 100, height: 50), margin: 4) }
+        if corners != [CGPoint(x: 4, y: 36), CGPoint(x: 40, y: 36), CGPoint(x: 76, y: 36), CGPoint(x: 4, y: 4), CGPoint(x: 76, y: 4)] { print("FAIL inputs: places \(corners)"); ok = false }
+
         let recorder = InputRecorder()
         recorder.note(w, at: 10) // no game in front: ignored
         recorder.watching = true
@@ -166,7 +177,7 @@ enum SelfTest {
         let changed: (corner: Double, rest: Double)? = wait {
             do {
                 try await ClipConverter.convert(source, range: CMTimeRange(start: .zero, duration: CMTime(value: 3, timescale: 1)), format: .h264,
-                                                quality: 100, to: dest, inputs: track) { _ in }
+                                                quality: 100, to: dest, inputs: InputOverlay(track: track)) { _ in }
                 // The middle of a frame: on the edge between two, rounding could pick a different one in each file.
                 let a = try await gray(source, at: 2.508), b = try await gray(dest, at: 2.508)
                 var corner = 0.0, rest = 0.0
@@ -317,8 +328,8 @@ enum SelfTest {
     /// Re-encoding the recording to H.264 and HEVC at low, middle and top quality: every file intact and
     /// full length. (The synthetic frames are too plain to compare sizes; that was checked on real clips.)
     private static func testConvert(_ source: URL) -> Bool {
-        guard ExportFormat.choices(converter: true) == [.original, .h264, .hevc, .gif],
-              ExportFormat.choices(converter: false) == [.original, .gif] else { print("FAIL convert: choices"); return false }
+        guard ExportFormat.choices(converter: true, gif: true) == [.original, .h264, .hevc, .gif], ExportFormat.choices(converter: false, gif: true) == [.original, .gif],
+              ExportFormat.choices(converter: true, gif: false) == [.original, .h264, .hevc] else { print("FAIL convert: choices"); return false }
         var ok = true
         for format in [ExportFormat.h264, .hevc] {
             for q in [0, 65, 100] {
@@ -839,6 +850,29 @@ enum SelfTest {
         let ok = ClipTags.get(to, .marks) == "0-31000,60000-70000" && marks?.text == "1000-61000,90000-150000,200000-260000"
             && marks?.part(from: 61, to: 90) == nil && ClipMarks("bad") == nil && marks?.snap(88, within: 3) == 90 && marks?.snap(80, within: 3) == 80
         print("\(ok ? "" : "FAIL ")highlights: \(marks?.text ?? "none") -> \(ClipTags.get(to, .marks) ?? "none")")
+        return ok
+    }
+
+    /// Keys, and where they go. (The Windows self-test has the same ones.)
+    private static let inputLayouts: [([InputKey], String)] = [
+        (InputKey.allCases.filter { InputKey.usual & $0.bit != 0 },
+         "q:0,0,1 w:1,0,1 e:2,0,1 r:3,0,1 a:0,1,1 s:1,1,1 d:2,1,1 f:3,1,1 shift:0,2,1 ctrl:1,2,1 space:2,2,2 4x3 mouse"),
+        ([.w, .a, .s, .d, .space], "w:1,0,1 a:0,1,1 s:1,1,1 d:2,1,1 space:0,2,3 3x3"),
+        ([.tab, .w, .d, .shift, .c, .ctrl], "tab:0,0,1 w:2,0,1 d:3,1,1 shift:0,2,1 c:3,2,1 ctrl:0,3,1 4x4"),
+        ([.left, .right], " 0x0 mouse"),
+        ([.space], "space:0,0,2 2x1"),
+    ]
+
+    /// f0e blur's settings, frame rates and progress. (The Windows self-test has the same examples.)
+    private static func testBlurRules() -> Bool {
+        let plain = F0eBlur.config(BlurOptions(kind: .f0e, strength: 45, fps: 60), clipFps: 120)
+        let own = F0eBlur.config(BlurOptions(kind: .f0e, ownSettings: true), clipFps: 120, own: "[blur v2.45]\n\n- blur\nblur amount: 0.7\nquality: 30\ntimescale: true\ninput timescale: 2\nadvanced: false\n- advanced\ndeduplicate range: 9\n")
+        let ok = plain.contains("blur amount: 1.60\nblur output fps: 60\n") && plain.contains("\ntimescale: false\n")
+            && F0eBlur.config(BlurOptions(strength: 90, fps: 60), clipFps: 30).contains("blur amount: 3.20\nblur output fps: 30\n")
+            && own.contains("blur amount: 0.7\n") && own.contains("-crf 10 -bf 0\n") && !own.contains("timescale: true") && !own.contains("range: 9")
+            && F0eBlur.steadyFps([0, 1 / 60, 2 / 60, 1, 1 + 1 / 60, 1 + 2 / 60]) == 60 && F0eBlur.steadyFps([]) == 60
+            && F0eBlur.fraction("1.0% complete (1/60)\n28.3% complete (17/60, 0.31 fps)\n") == 28.3 / 100 && F0eBlur.fraction("Finished") == nil
+        print("\(ok ? "" : "FAIL ")f0e blur's rules: \(ok ? "ok" : "wrong")")
         return ok
     }
 

@@ -3,7 +3,7 @@ import AVFoundation
 import CoreImage
 import Network
 
-/// Phone access (Settings → General): a small web page of your clips for a phone on the same Wi-Fi. Its address holds
+/// Phone access (Settings → Add-ons): a small web page of your clips for a phone on the same Wi-Fi. Its address holds
 /// a random key, it's read-only, and it only ever sends files the gallery would list.
 @MainActor
 final class PhoneServer: ObservableObject {

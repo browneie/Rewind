@@ -249,7 +249,8 @@ final class Settings: ObservableObject {
         static let longReplay = "longReplay", longReplayGB = "longReplayGB", longReplayAll = "longReplayEverything", fullscreenGames = "fullscreenAppsAreGames"
         static let inputs = "recordInputs", recap = "sessionRecap", phone = "phoneAccess", phoneKey = "phoneKey", games = "gameSettings"
         static let notesSeen = "whatsNewSeen"
-        static let saveMP3 = "saveMP3", clipConverter = "clipConverter"
+        static let saveMP3 = "saveMP3", clipConverter = "clipConverter", saveGIF = "saveGIF", inputKeys = "inputKeys", inputPlace = "inputPlace"
+        static let blur = "blur", blurKind = "blurKind", blurStrength = "blurStrength", blurFps = "blurFps", blurOwn = "blurOwnSettings"
     }
 
     @Published var displayID: UInt32 { didSet { d.set(Int(displayID), forKey: K.display) } }
@@ -304,16 +305,31 @@ final class Settings: ObservableObject {
 
     /// Note keys and clicks while a game is in front (InputRecorder).
     @Published var recordInputs: Bool { didSet { d.set(recordInputs, forKey: K.inputs) } }
+    /// Which ones (InputKey bits), and where they're drawn.
+    @Published var inputKeys: UInt32 { didSet { d.set(Int(inputKeys), forKey: K.inputKeys) } }
+    @Published var inputPlace: InputPlace { didSet { d.set(inputPlace.rawValue, forKey: K.inputPlace) } }
     /// Offer a game's new clips for review when it closes.
     @Published var sessionRecap: Bool { didSet { d.set(sessionRecap, forKey: K.recap) } }
-    /// Add-ons: the MP3 button, and converting in Trim.
+    /// Motion blur in Trim.
+    @Published var blur: Bool { didSet { d.set(blur, forKey: K.blur) } }
+    @Published var blurOptions: BlurOptions {
+        didSet {
+            d.set(blurOptions.kind.rawValue, forKey: K.blurKind); d.set(blurOptions.strength, forKey: K.blurStrength)
+            d.set(blurOptions.fps, forKey: K.blurFps); d.set(blurOptions.ownSettings, forKey: K.blurOwn)
+        }
+    }
+    /// Add-ons: the MP3 button, and what Trim saves as.
     @Published var saveMP3: Bool { didSet { d.set(saveMP3, forKey: K.saveMP3) } }
     @Published var clipConverter: Bool {
         didSet {
             d.set(clipConverter, forKey: K.clipConverter)
-            let preview = ClipPreview.shared
-            if !ExportFormat.choices(converter: clipConverter).contains(preview.exportFormat) { preview.exportFormat = .original }
+            checkExportFormat()
         }
+    }
+    @Published var saveGIF: Bool { didSet { d.set(saveGIF, forKey: K.saveGIF); checkExportFormat() } }
+    var exportFormats: [ExportFormat] { ExportFormat.choices(converter: clipConverter, gif: saveGIF) }
+    private func checkExportFormat() {
+        if !exportFormats.contains(ClipPreview.shared.exportFormat) { ClipPreview.shared.exportFormat = .original }
     }
     /// Phone access, and the secret in its address.
     @Published var phoneAccess: Bool { didSet { d.set(phoneAccess, forKey: K.phone) } }
@@ -339,7 +355,7 @@ final class Settings: ObservableObject {
             K.resolution: 0, K.cursor: true, K.sysAudio: true, K.mic: false, K.mixMic: true,
             K.replay: 120, K.longReplayGB: 50, K.startReplay: true, K.cleanup: false, K.cleanupDays: 14,
             K.layout: OverlayLayout.panes.rawValue, K.accent: Int(Theme.defaultAccent), K.dim: 0.6, K.showHotkeys: true, K.playerSize: Theme.defaultPlayerSize, K.customMbps: 20, K.autoUpdate: true, K.shareLimit: 10, K.recap: true,
-            K.saveMP3: true, K.clipConverter: true,
+            K.saveMP3: true, K.clipConverter: true, K.saveGIF: true, K.inputKeys: Int(InputKey.usual), K.blurStrength: BlurOptions().strength,
         ])
         displayID = UInt32(clamping: d.integer(forKey: K.display))
         captureAppID = d.string(forKey: K.appID) ?? ""
@@ -376,6 +392,12 @@ final class Settings: ObservableObject {
         sessionRecap = d.bool(forKey: K.recap)
         saveMP3 = d.bool(forKey: K.saveMP3)
         clipConverter = d.bool(forKey: K.clipConverter)
+        saveGIF = d.bool(forKey: K.saveGIF)
+        inputKeys = UInt32(clamping: d.integer(forKey: K.inputKeys))
+        inputPlace = InputPlace(rawValue: d.string(forKey: K.inputPlace) ?? "") ?? .bottomLeft
+        blur = d.bool(forKey: K.blur)
+        blurOptions = BlurOptions(kind: BlurKind(rawValue: d.string(forKey: K.blurKind) ?? "") ?? .apple, strength: min(max(d.integer(forKey: K.blurStrength), 1), 100),
+                                  fps: max(d.integer(forKey: K.blurFps), 0), ownSettings: d.bool(forKey: K.blurOwn))
         phoneAccess = d.bool(forKey: K.phone)
         phoneKey = d.string(forKey: K.phoneKey) ?? ""
         gameSettings = d.data(forKey: K.games).flatMap { try? JSONDecoder().decode([String: GameSettings].self, from: $0) } ?? [:]
