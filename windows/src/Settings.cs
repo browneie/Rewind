@@ -19,7 +19,7 @@ enum Quality { Medium, High, VeryHigh, Ultra, Custom }
 
 /// Overlay layouts, chosen in Settings → Overlay. "Panes" is the saved name for Split, as on macOS. Tiles is
 /// gone; settings that still say "tiles" open as Console.
-enum OverlayLayout { Classic, Tiles, Panes, Console, Sidebar }
+enum OverlayLayout { Classic, Tiles, Panes, Console, Sidebar, Text }
 
 /// Light, dark or the system's, for the Sidebar layout.
 enum OverlayAppearance { System, Light, Dark }
@@ -61,13 +61,14 @@ static class Labels
     public static string Label(this Resolution r) => r == Resolution.Native ? "Native" : $"{(int)r}p";
 
     /// The layouts offered in Settings, in order.
-    public static readonly OverlayLayout[] Layouts = { OverlayLayout.Classic, OverlayLayout.Panes, OverlayLayout.Console, OverlayLayout.Sidebar };
+    public static readonly OverlayLayout[] Layouts = { OverlayLayout.Classic, OverlayLayout.Panes, OverlayLayout.Console, OverlayLayout.Sidebar, OverlayLayout.Text };
 
     public static string Name(this OverlayLayout l) => l switch
     {
         OverlayLayout.Classic => "Classic",
         OverlayLayout.Console or OverlayLayout.Tiles => "Console",
         OverlayLayout.Sidebar => "Sidebar",
+        OverlayLayout.Text => "Text",
         _ => "Split",
     };
     public static string Label(this OverlayLayout l) => l switch
@@ -75,6 +76,7 @@ static class Labels
         OverlayLayout.Classic => "Classic (ShadowPlay-style)",
         OverlayLayout.Console or OverlayLayout.Tiles => "Console (one solid panel)",
         OverlayLayout.Sidebar => "Sidebar (slides in from the right)",
+        OverlayLayout.Text => "Text (plain words over a soft blur)",
         _ => "Split (actions beside a player)",
     };
 

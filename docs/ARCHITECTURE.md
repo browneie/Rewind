@@ -40,7 +40,7 @@ File names are the same in both apps unless shown.
 | | `MP3Encoder`, `MP3Tables` | the MP3 encoder, the same in both |
 | Sharing | `Share`, `DragOut`, `PhoneServer` | copying at a size limit, dragging out, the phone page |
 | Keys on clips | `InputLog` | noting keys while a game is in front, drawing them |
-| Overlay | `Overlay`, `Toast`, `Theme`, `ColorWheel`, `SessionRecap`; Mac: `Layouts.swift` | the overlay, its four layouts (and Text, only on the Mac so far), notices |
+| Overlay | `Overlay`, `Toast`, `Theme`, `ColorWheel`, `SessionRecap`; Mac: `Layouts.swift`; Windows: `Backdrop` | the overlay, its five layouts, notices |
 | Upkeep | `Updater`, `Uninstaller`, `Log`, `Hotkeys` | |
 | Tests | `SelfTest`; Windows: `Bench.cs`, `QualityTest.cs`, `DevTools.cs` | |
 

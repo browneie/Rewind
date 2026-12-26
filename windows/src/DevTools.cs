@@ -36,12 +36,15 @@ static class DevTools
                     (OverlayLayout.Classic, OverlayAppearance.Light, null, true, "overlay-classic-light.png"),
                     (OverlayLayout.Console, OverlayAppearance.Light, null, false, "overlay-console-light.png"),
                     (OverlayLayout.Console, OverlayAppearance.Light, SettingsPage.Replay, false, "settings-console-light.png"),
+                    (OverlayLayout.Text, OverlayAppearance.Dark, null, false, "overlay-text-menu.png"),
+                    (OverlayLayout.Text, OverlayAppearance.Dark, null, true, "overlay-text.png"),
+                    (OverlayLayout.Text, OverlayAppearance.Dark, SettingsPage.Video, false, "settings-text.png"),
                 };
                 foreach (var (layout, look, page, gallery, file) in shots)
                 {
                     Settings.Shared.OverlayLayout = layout;
                     Settings.Shared.OverlayAppearance = look;
-                    var overlay = new OverlayWindow(() => { }, new Size(w, h));
+                    var overlay = new OverlayWindow(() => { }, new Size(w, h), game);
                     if (page is { } pg) overlay.OpenSettings(pg);
                     if (gallery) overlay.OpenGallery();
                     overlay.ShowPreviewState(w, h);

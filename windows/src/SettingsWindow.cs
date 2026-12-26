@@ -805,17 +805,20 @@ sealed class SettingsContent : StackPanel
         dim.ValueChanged += (_, _) => { if (!building) s.OverlayDim = dim.Value; };
         var size = new Slider { Minimum = Theme.MinPlayerSize, Maximum = Theme.MaxPlayerSize, Width = 160, Value = s.PlayerSize, TickFrequency = 10, IsSnapToTickEnabled = true, SmallChange = 10, LargeChange = 50 };
         size.ValueChanged += (_, _) => { if (!building) s.PlayerSize = size.Value; };
-        var sizeRow = new StackPanel { Orientation = Orientation.Horizontal, ToolTip = "Width of the player in the Split layout, Classic's Gallery and the Sidebar" };
+        var sizeRow = new StackPanel { Orientation = Orientation.Horizontal, ToolTip = "Width of the player in the Split and Text layouts, Classic's Gallery and the Sidebar" };
         sizeRow.Children.Add(new TextBlock { Text = "\ue7f4", FontFamily = Theme.Symbols, FontSize = 11, Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
         sizeRow.Children.Add(size);
         sizeRow.Children.Add(new TextBlock { Text = "\ue7f4", FontFamily = Theme.Symbols, FontSize = 18, Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) });
+        var dimLabel = new TextBlock { Text = "Dim the game", VerticalAlignment = VerticalAlignment.Center };
         var sizeLabel = new TextBlock { Text = "Player size", VerticalAlignment = VerticalAlignment.Center };
         refreshers.Add(() =>
         {
             if (!dim.IsMouseCaptureWithin) dim.Value = s.OverlayDim;
             if (!size.IsMouseCaptureWithin) size.Value = s.PlayerSize;
-            sizeRow.IsEnabled = s.OverlayLayout is OverlayLayout.Classic or OverlayLayout.Panes or OverlayLayout.Sidebar;
+            sizeRow.IsEnabled = s.OverlayLayout is OverlayLayout.Classic or OverlayLayout.Panes or OverlayLayout.Sidebar or OverlayLayout.Text;
             sizeLabel.Opacity = sizeRow.IsEnabled ? 1 : 0.5;
+            dim.IsEnabled = s.OverlayLayout != OverlayLayout.Text; // it never dims the game
+            dimLabel.Opacity = dim.IsEnabled ? 1 : 0.5;
         });
         var appearanceRow = Row("Appearance", Combo(Enum.GetValues<OverlayAppearance>().Select(a => (a.Label(), a)), s.OverlayAppearance, v => s.OverlayAppearance = v));
         var preview = new Button { Content = "Preview overlay", HorizontalAlignment = HorizontalAlignment.Left };
@@ -827,7 +830,7 @@ sealed class SettingsContent : StackPanel
             appearanceRow,
             Row("Accent color", accent),
             Row("Presets", presets),
-            Row("Dim the game", dim),
+            Row(dimLabel, dim),
             Row(sizeLabel, sizeRow),
             Toggle("Show hotkeys in the overlay", s.ShowHotkeys, v => s.ShowHotkeys = v),
         };

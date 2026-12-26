@@ -61,10 +61,15 @@ Known problems and limits. Add to this when you leave something behind, and move
 - **What:** Dependabot alerts are off. Secret scanning is on.
 - **Fix:** the owner turns them on under Settings → Advanced Security.
 
-### The Text layout is only on the Mac, and clicking past it hasn't been tried
-- **Where:** `TextLayout` in `Layouts.swift`; nothing yet in `windows/src/Overlay.cs`
-- **What:** it was seen over Minecraft's title screen in a window. A click on the undimmed game should close the overlay; that wasn't tried, nor was a fullscreen game.
-- **Fix:** try both before the next release, then build the same layout on Windows.
+### The Text layout hasn't been tried in a real game
+- **Where:** `TextLayout` in `Layouts.swift`; `BuildText` in `Overlay.cs`, `Backdrop.cs`
+- **What:** on the Mac it was seen over Minecraft's title screen in a window. A click on the undimmed game should close the overlay; that wasn't tried, nor was a fullscreen game. The Windows one was written on a Mac: it compiles, but nobody has seen it on screen.
+- **Fix:** try both before the next release, and look at the pictures from `--render-ui` for Windows.
+
+### Text's blur is a still picture (Windows)
+- **Where:** `Backdrop.cs` (marked `shortcut:`)
+- **What:** Windows can't blur only part of what's behind a transparent window, so the screen is pictured once, as the overlay opens. A game that keeps moving doesn't move in the blur. Switching to Text from inside the overlay shows a plain dark fade until it's next opened.
+- **Fix:** a live blur, if people notice.
 
 ### App sound with a headset hasn't been tried since it changed (Mac)
 - **Where:** `AppTap` in `AppAudio.swift`

@@ -106,13 +106,20 @@ sealed class OverlayWindow : Window
     bool galleryOpen;
     // Sidebar slides in from the right.
     TranslateTransform? slide;
+    /// The clip open in the Text layout, which starts with only its menu.
+    string? textClip;
+    /// The screen behind Text, blurred. null when the overlay opened in another layout: this one would be in the picture.
+    readonly System.Windows.Media.Imaging.BitmapSource? backdrop;
 
-    public OverlayWindow(Action close, Size? screenSize = null)
+    /// `screenSize` and `behind` (what's on the screen) for --render-ui.
+    public OverlayWindow(Action close, Size? screenSize = null, System.Windows.Media.Imaging.BitmapSource? behind = null)
     {
         this.close = close;
         bounds = Native.MonitorUnderCursor().bounds;
         double dpi = Native.DpiScaleUnderCursor();
         screen = screenSize ?? new Size(bounds.Width / dpi, bounds.Height / dpi);
+        if (s.OverlayLayout == OverlayLayout.Text)
+            backdrop = behind != null ? Backdrop.Blurred(behind) : screenSize == null ? Backdrop.Capture(bounds) : null;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
@@ -125,7 +132,7 @@ sealed class OverlayWindow : Window
         UseLayoutRounding = true;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
 
-        dim = new Border { Background = Theme.Brush(Colors.Black, Theme.Dim) };
+        dim = new Border();
         dim.MouseLeftButtonDown += (_, _) => { if (pane is { IsTrimming: true }) pane.CancelTrim(); else close(); };
         root.Children.Add(dim);
         root.Children.Add(layoutHost);
@@ -214,12 +221,15 @@ sealed class OverlayWindow : Window
     /// Settings changed from inside the overlay: dimming shows at once; a new layout or look when Settings close.
     void OnSetting(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(Settings.OverlayDim)) dim.Background = Theme.Brush(Colors.Black, Theme.Dim);
+        if (e.PropertyName == nameof(Settings.OverlayDim)) ShowDim();
 
         // A new layout or appearance shows straight away, cross-fading (Settings stay open on the same page).
         if (e.PropertyName is nameof(Settings.OverlayLayout) or nameof(Settings.OverlayAppearance))
             Dispatcher.BeginInvoke(() => Build(animate: true), DispatcherPriority.Background);
     }
+
+    /// Text doesn't darken the game, but clicks go through a window where it's fully transparent: this much can't be seen.
+    void ShowDim() => dim.Background = Theme.Brush(Colors.Black, layout == OverlayLayout.Text ? 0.01 : Theme.Dim);
 
     bool? lightTheme;
 
@@ -232,7 +242,7 @@ sealed class OverlayWindow : Window
             bool light = Theme.AppsUseLightTheme();
             if (lightTheme == light) return;
             lightTheme = light;
-            if (s.OverlayAppearance == OverlayAppearance.System) Build(animate: true);
+            if (s.OverlayAppearance == OverlayAppearance.System && layout != OverlayLayout.Text) Build(animate: true);
         }, DispatcherPriority.Background);
     }
 
@@ -243,18 +253,20 @@ sealed class OverlayWindow : Window
     void Build(bool animate)
     {
         if (animate && !Theme.ReduceMotion && demo == null) CrossFade();
-        Theme.Light = Theme.WantsLight();
+        Theme.Light = Theme.WantsLight() && s.OverlayLayout != OverlayLayout.Text; // its words are always white, over a dark blur
         pane?.Stop();
         pane = null;
         setGallery = null;
         settingsContent = null;
         slide = null;
         layout = s.OverlayLayout == OverlayLayout.Tiles ? OverlayLayout.Console : s.OverlayLayout;
+        ShowDim();
         layoutHost.Content = layout switch
         {
             OverlayLayout.Classic => BuildClassic(),
             OverlayLayout.Console => BuildConsole(),
             OverlayLayout.Sidebar => BuildSidebar(),
+            OverlayLayout.Text => BuildText(),
             _ => BuildSplit(),
         };
         Refresh();
@@ -266,6 +278,7 @@ sealed class OverlayWindow : Window
         if (settingsPage == page) return;
         bool wasOpen = settingsPage != null;
         settingsPage = page;
+        if (layout == OverlayLayout.Text) { textClip = null; allClips = false; ClipLibrary.SetShowAll(false); }
         if (layout == OverlayLayout.Classic && wasOpen) { Build(); return; }
         Build();
     }
@@ -306,6 +319,12 @@ sealed class OverlayWindow : Window
             if (e.OriginalSource is ComboBoxItem) return;
             e.Handled = true;
             if (recapHost != null) { CloseRecap(); return; }
+            // Text goes back to its menu first.
+            if (layout == OverlayLayout.Text && (textClip != null || allClips || settingsPage != null) && pane is not { IsSaving: true })
+            {
+                if (pane is { IsTrimming: true }) pane.CancelTrim(); else OpenInText();
+                return;
+            }
             if (allClips && settingsPage == null) { ShowAllClips(false); return; }
             close();
             return;
@@ -329,6 +348,7 @@ sealed class OverlayWindow : Window
     /// Selects a clip in the player (closing Settings, opening Classic's Gallery for it) and plays it.
     public void ShowClip(string path)
     {
+        if (layout == OverlayLayout.Text) { OpenInText(path); return; }
         if (settingsPage != null) { pendingClip = path; CloseSettings(); }
         galleryOpen = true;
         setGallery?.Invoke(true);
@@ -873,6 +893,146 @@ sealed class OverlayWindow : Window
         return box;
     }
 
+    // MARK: Text
+
+    /// Opens a clip or every clip in the middle of the Text layout, in place of what's there; neither leaves only the menu.
+    void OpenInText(string? clip = null, bool all = false)
+    {
+        if (pane is { IsSaving: true }) return; // finish converting first
+        settingsPage = null;
+        textClip = clip;
+        allClips = all;
+        ClipLibrary.SetShowAll(all);
+        Build();
+    }
+
+    /// Plain words down the left over a soft blur, without dimming the game. A clip, every clip or Settings open in the
+    /// middle of the screen.
+    FrameworkElement BuildText()
+    {
+        double edge = Theme.S(38), menuWidth = Theme.S(230), left = edge + menuWidth + Theme.S(28);
+        var room = new Size(Math.Max(screen.Width - left - edge, 0), Math.Max(screen.Height - edge * 2, 0));
+        var p = PanePalette.OverlayDark;
+        FrameworkElement? content = null;
+        double width = Math.Min(640, room.Width);
+        if (settingsPage is { } page) content = TextSettings(page, p, Math.Min(room.Height, 760));
+        else if (allClips) content = TextAllClips(width, p, Math.Min(room.Height, 760));
+        else if (textClip != null)
+        {
+            width = Math.Min(Theme.S(s.PlayerSize), room.Width);
+            pendingClip = textClip;
+            content = pane = MakePane(fixedWidth: width, style: PaneStyle.Text, palette: p);
+            pane.OnGone = () => OpenInText();
+        }
+        // In the middle of the screen, or just clear of the menu when the screen is too narrow for that.
+        double x = Math.Max(left, (screen.Width - width) / 2);
+
+        var grid = new Grid();
+        grid.Children.Add(TextBlur(content != null ? x + width : menuWidth));
+        grid.Children.Add(TextMenu(menuWidth, edge, p));
+        if (content != null)
+        {
+            var box = new Border
+            {
+                Child = content, Width = width, Margin = new Thickness(x, edge, 0, edge), Background = Brushes.Transparent,
+                HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
+            };
+            // A click that just misses something in here shouldn't close the overlay.
+            box.MouseLeftButtonDown += (_, e) => e.Handled = true;
+            grid.Children.Add(box);
+        }
+        TextElement.SetForeground(grid, p.TextBrush);
+        return grid;
+    }
+
+    /// The blurred screen, whole up to `solid` and then fading out.
+    FrameworkElement TextBlur(double solid)
+    {
+        double fade = Theme.S(270), width = solid + fade;
+        // Eased at both ends: a straight fade shows an edge where it starts.
+        var mask = new LinearGradientBrush { MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(solid, 0), EndPoint = new Point(width, 0) };
+        for (int i = 0; i <= 10; i++)
+        {
+            double t = i / 10.0;
+            mask.GradientStops.Add(new GradientStop(Colors.Black.WithAlpha(1 - t * t * (3 - 2 * t)), t));
+        }
+        var blur = new Grid { Width = width, HorizontalAlignment = HorizontalAlignment.Left, IsHitTestVisible = false, OpacityMask = Theme.Frozen(mask) };
+        if (backdrop != null)
+        {
+            var picture = new ImageBrush(backdrop) { Stretch = Stretch.Fill, Viewbox = new Rect(0, 0, width / screen.Width, 1) };
+            RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
+            blur.Children.Add(new Border { Background = picture });
+        }
+        blur.Children.Add(new Border { Background = Theme.Brush(Theme.PanelBase, backdrop != null ? 0.5 : Theme.PanelOpacity) });
+        return blur;
+    }
+
+    FrameworkElement TextMenu(double width, double edge, PanePalette p)
+    {
+        var replay = new TextAction();
+        var record = new TextAction();
+        var shot = new TextAction(flashOnTap: true);
+        replay.SetActions(() => { if (c.ReplayActive) c.SaveReplay(); else c.StartReplay(); }, c.ToggleReplay);
+        record.SetActions(c.ToggleRecording, c.ToggleRecording);
+        shot.SetActions(c.Screenshot, c.Screenshot);
+
+        var all = new TextLink("All clips", p.TextBrush, Theme.S(12), () => OpenInText(all: true)) { HorizontalAlignment = HorizontalAlignment.Left };
+        var clips = new TextClips(width, columns: 1, most: 2, textClip, i => OpenInText(i.FilePath),
+            () => all.Visibility = ClipLibrary.Total > 0 ? Visibility.Visible : Visibility.Collapsed) { Margin = new Thickness(0, Theme.S(18), 0, 0) };
+        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        foreach (var e in new FrameworkElement[] { replay, SaveMore(p.TextBrush, Theme.S(11), new Thickness(0, 0, 0, 6)), record, shot, clips, all }) words.Children.Add(e);
+
+        var menu = new DockPanel { Width = width, Margin = new Thickness(edge), HorizontalAlignment = HorizontalAlignment.Left };
+        Put(menu, new TextLink(Theme.SettingsLabel, p.TextBrush, Theme.S(12), () => { if (settingsPage != null) CloseSettings(); else OpenSettings(SettingsPage.Video); })
+            { HorizontalAlignment = HorizontalAlignment.Left }, System.Windows.Controls.Dock.Bottom);
+        menu.Children.Add(words);
+
+        refresh = st =>
+        {
+            replay.Update(st.ReplayOn ? "Save replay" : Theme.ReplayTitle, st.ReplayOn ? $"last {Format.Duration(st.Buffered)}" : "off", p.MutedBrush,
+                Shown(st.ReplayOn ? s.Hotkey(HotkeyAction.SaveReplay) : s.Hotkey(HotkeyAction.ToggleReplay)));
+            replay.ToolTip = st.ReplayOn ? "Right-click to turn off" : "Click to turn on";
+            record.Update(st.Recording ? "Stop recording" : Theme.RecordTitle, st.Recording ? Format.Duration(st.RecordingSeconds) : null, Theme.Brush(Theme.Record),
+                Shown(s.Hotkey(HotkeyAction.ToggleRecording)));
+            shot.Update(Theme.ScreenshotTitle, null, p.MutedBrush, Shown(s.Hotkey(HotkeyAction.Screenshot)));
+        };
+        return menu;
+    }
+
+    FrameworkElement TextSettings(SettingsPage page, PanePalette p, double height)
+    {
+        var tab = SettingsPages.Holding(page);
+        var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14) };
+        foreach (var t in SettingsPages.Tabs)
+            tabs.Children.Add(new TextLink(t.Title(), t == tab ? p.TextBrush : p.MutedBrush, Theme.S(14), () => OpenSettings(t.Pages()[0])) { Margin = new Thickness(0, 0, 24, 0) });
+        var body = new DockPanel { Height = height };
+        Put(body, tabs, System.Windows.Controls.Dock.Top);
+        body.Children.Add(ClipPane.SidebarScroll(MakeSettings(tab.Pages(), dark: true, groupTitles: tab.Pages().Length > 1)));
+        return body;
+    }
+
+    FrameworkElement TextAllClips(double width, PanePalette p, double height)
+    {
+        var count = Theme.Text("", 10, brush: p.MutedBrush);
+        count.Margin = new Thickness(10, 0, 0, 0);
+        count.VerticalAlignment = VerticalAlignment.Center;
+        var head = new DockPanel { LastChildFill = false };
+        Put(head, Theme.Text("All clips", 14, FontWeights.Medium), System.Windows.Controls.Dock.Left);
+        Put(head, count, System.Windows.Controls.Dock.Left);
+        Put(head, new TextLink(Theme.FolderLabel, p.TextBrush, Theme.S(11), () => { close(); c.OpenClipsFolder(); }), System.Windows.Controls.Dock.Right);
+        var filter = new Border { Margin = new Thickness(0, 0, 0, 14) };
+        var clips = new TextClips(width, columns: 2, most: int.MaxValue, null, i => OpenInText(i.FilePath), () =>
+        {
+            count.Text = ClipLibrary.Total.ToString();
+            filter.Child = ClipPane.FilterRow(p, width, square: false);
+        });
+        var body = new DockPanel { MaxHeight = height };
+        Put(body, head, System.Windows.Controls.Dock.Top);
+        Put(body, filter, System.Windows.Controls.Dock.Top);
+        body.Children.Add(ClipPane.SidebarScroll(clips));
+        return body;
+    }
+
     // MARK: Classic
 
     /// ShadowPlay-style: a title strip across the top, square tiles (label, icon, status) in a dark panel, a
@@ -1190,8 +1350,13 @@ sealed class OverlayWindow : Window
         Refresh();
     }
 
-    /// For --render-ui: Classic with its Gallery open.
-    public void OpenGallery() { galleryOpen = true; setGallery?.Invoke(true); }
+    /// For --render-ui: Classic with its Gallery open, Text with a clip open.
+    public void OpenGallery()
+    {
+        if (layout == OverlayLayout.Text) { if (ClipLibrary.Items.Count > 0) OpenInText(ClipLibrary.Items[0].FilePath); return; }
+        galleryOpen = true;
+        setGallery?.Invoke(true);
+    }
 
     void Refresh()
     {
@@ -1342,6 +1507,48 @@ sealed class SidebarAction : ClickBorder
         key.Foreground = !on ? p.MutedBrush
             : Math.Abs(Luminance(tint) - Luminance(p.Text)) < 0.3 ? Theme.Brush(p.Bg, 0.65) : Theme.Brush(tint);
         Background = on ? p.TextBrush : p.WashBrush(Hovering ? 0.05 : 0);
+    }
+}
+
+/// One of Text's actions: a large word, with a detail beside it that turns into the hotkey on hover.
+sealed class TextAction : ClickBorder
+{
+    readonly bool flashOnTap;
+    readonly Run title = new() { FontSize = Theme.S(22) }, side = new() { FontSize = Theme.S(12) };
+    readonly TextBlock line;
+    string? detail, key;
+    Brush detailBrush = Brushes.White;
+
+    public TextAction(bool flashOnTap = false)
+    {
+        this.flashOnTap = flashOnTap;
+        line = new TextBlock { FontFamily = Theme.Font, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis, Inlines = { title, side } };
+        Child = line;
+        Padding = new Thickness(0, 6, 0, 6);
+        HorizontalAlignment = HorizontalAlignment.Left;
+    }
+
+    public void Update(string title, string? detail, Brush detailBrush, string? key)
+    {
+        this.title.Text = title;
+        this.detail = detail;
+        this.detailBrush = detailBrush;
+        this.key = key;
+        Restyle();
+    }
+
+    protected override void Fired()
+    {
+        if (flashOnTap && !Theme.ReduceMotion) line.BeginAnimation(OpacityProperty, new DoubleAnimation(0.3, 1, TimeSpan.FromMilliseconds(350)));
+    }
+
+    protected override void Restyle()
+    {
+        bool showKey = Hovering && key != null;
+        var text = showKey ? key : detail;
+        title.Foreground = Theme.Brush(Colors.White, Hovering ? 1 : 0.78);
+        side.Foreground = showKey ? Theme.Muted : detailBrush;
+        side.Text = text == null ? "" : "  " + text;
     }
 }
 

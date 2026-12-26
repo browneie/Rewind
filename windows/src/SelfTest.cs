@@ -21,6 +21,7 @@ static class SelfTest
         ok &= TestPhone(dir);
         ok &= TestGif();
         ok &= TestHdr();
+        ok &= TestBackdrop();
         ok &= TestBackup(dir);
         Console.WriteLine(ok ? "basic selftest passed" : "basic selftest FAILED");
         return ok ? 0 : 1;
@@ -649,6 +650,22 @@ static class SelfTest
         bool ok = all.Games.SequenceEqual(new[] { "Minecraft", "Roblox" }) && all.HasOther && roblox.SequenceEqual(new[] { files[1].Name }) &&
                   other.SequenceEqual(new[] { files[2].Name });
         if (!ok) Console.WriteLine("FAIL games");
+        return ok;
+    }
+
+    /// The blur behind the Text layout: a plain picture stays as it was right up to its edges, and a hard edge becomes a gradual one.
+    static bool TestBackdrop()
+    {
+        const int w = 60, h = 20;
+        byte[] Picture(Func<int, byte> shade) => Enumerable.Range(0, w * h * 4).Select(i => shade(i / 4 % w)).ToArray();
+        var plain = Picture(_ => 200);
+        Backdrop.Blur(plain, w, h, radius: 4);
+        var edge = Picture(x => (byte)(x < w / 2 ? 0 : 240));
+        Backdrop.Blur(edge, w, h, radius: 4);
+        var row = Enumerable.Range(0, w).Select(x => (int)edge[(h / 2 * w + x) * 4]).ToArray();
+        int step = Enumerable.Range(1, w - 1).Max(x => row[x] - row[x - 1]);
+        bool ok = plain.All(b => b == 200) && row[0] == 0 && row[^1] == 240 && step < 40 && row.Zip(row.Skip(1)).All(p => p.First <= p.Second);
+        Console.WriteLine($"{(ok ? "" : "FAIL ")}backdrop: plain {plain.Min()}–{plain.Max()} (200), edge {row[0]} to {row[^1]} in steps of at most {step}");
         return ok;
     }
 

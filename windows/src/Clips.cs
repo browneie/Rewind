@@ -518,8 +518,8 @@ sealed record PanePalette(Color Text, Color Muted, Color Line, Color Wash, Color
 }
 
 /// How a layout shows the clip pane: Split and Classic's header and thumbnails, Console's header row and
-/// filmstrip, or Sidebar's details under the player and "Earlier" list.
-enum PaneStyle { Standard, Console, Sidebar, Classic }
+/// filmstrip, or Sidebar's details under the player and "Earlier" list. Text has the details without the list.
+enum PaneStyle { Standard, Console, Sidebar, Classic, Text }
 
 /// Plain text that acts as a button: brighter on hover.
 sealed class TextLink : TextBlock
@@ -574,6 +574,8 @@ sealed class ClipPane : StackPanel
     public FrameworkElement? SidebarEarlier { get; private set; }
     /// Sidebar's "View all".
     public Action? OnViewAll;
+    /// Text shows one clip, picked in its menu: called when that clip is deleted, instead of selecting another.
+    public Action? OnGone;
     /// Renaming the selected clip: its name is a text box until Enter (save) or Esc (cancel).
     bool renaming;
     public bool IsRenaming => renaming;
@@ -584,7 +586,8 @@ sealed class ClipPane : StackPanel
 
     public ClipItem? Item => view?.Item;
     public bool IsTrimming => view?.IsTrimming == true;
-    public bool IsBusy => view is { IsTrimming: true } or { IsSaving: true };
+    public bool IsSaving => view is { IsSaving: true };
+    public bool IsBusy => IsTrimming || IsSaving;
     /// Console shows the header in its own row; the other styles keep it in the pane.
     public FrameworkElement Header => header;
 
@@ -646,6 +649,10 @@ sealed class ClipPane : StackPanel
                 SidebarEarlier = earlier;
                 break;
             }
+            case PaneStyle.Text:
+                Children.Add(stageHost);
+                Children.Add(info);
+                break;
         }
         ClipLibrary.Changed += OnLibrary;
         // While the pane is on screen, Copy's "Fitting… %" follows along.
@@ -680,6 +687,11 @@ sealed class ClipPane : StackPanel
         // Loads the last selected (or newest) clip, paused, when nothing is selected or the selection was removed.
         else if (Item == null || (!ClipLibrary.Items.Contains(Item) && !File.Exists(Item.FilePath)))
         {
+            if (style == PaneStyle.Text)
+            {
+                if (Item != null) OnGone?.Invoke();
+                return;
+            }
             var last = lastSelected != null && File.Exists(lastSelected) ? ItemFor(lastSelected) : null;
             if (last != null && Item == null) Select(last, play: false);
             else if (ClipLibrary.Items.Count > 0) Select(ClipLibrary.Items[0], play: false);
@@ -743,7 +755,7 @@ sealed class ClipPane : StackPanel
         switch (style)
         {
             case PaneStyle.Console: ConsoleHeader(); break;
-            case PaneStyle.Sidebar: SidebarInfo(); break;
+            case PaneStyle.Sidebar or PaneStyle.Text: SidebarInfo(); break;
             case PaneStyle.Classic: ClassicHeader(); break;
             default: StandardHeader(); break;
         }
@@ -888,7 +900,7 @@ sealed class ClipPane : StackPanel
         });
     }
 
-    /// Text-button actions for Console and Sidebar.
+    /// Text-button actions for Console, Sidebar and Text.
     List<FrameworkElement> Links(ClipItem item, Brush brush, bool underline)
     {
         var list = new List<FrameworkElement>();
@@ -1010,7 +1022,8 @@ sealed class ClipPane : StackPanel
         info.Children.Add(details);
         if (TwinLink(3) is { } twin) info.Children.Add(twin);
         var links = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) }; // wraps when the Sidebar is narrow
-        foreach (var l in Links(item, p.MutedBrush, underline: true))
+        bool plain = style == PaneStyle.Text;
+        foreach (var l in Links(item, plain ? p.TextBrush : p.MutedBrush, underline: !plain))
         {
             l.Margin = new Thickness(0, 0, 18, 4);
             links.Children.Add(l);
@@ -1097,6 +1110,7 @@ sealed class ClipPane : StackPanel
                 foreach (var item in others) thumbs.Children.Add(new SidebarClipRow(item, width, p, i => Select(i, play: true)));
                 break;
             }
+            case PaneStyle.Text: break; // the menu has them
             default:
             {
                 int fits = Math.Max(1, (int)((width + gap) / (thumbW + gap)));
@@ -1227,6 +1241,59 @@ sealed class SidebarClipRow : Border
         MouseEnter += (_, _) => { if (!selected) Background = p.WashBrush(0.04); };
         MouseLeave += (_, _) => Background = rest;
         DragOut.Attach(this, item.FilePath, () => open(item));
+    }
+}
+
+/// Text's clips: a small picture, the name and how long ago, in one or more columns. Kept up to date while on screen.
+sealed class TextClips : WrapPanel
+{
+    readonly int columns, most;
+    readonly string? selected;
+    readonly Action<ClipItem> open;
+    readonly Action filled;
+
+    /// `filled` runs each time the clips are filled in, for what's shown around them.
+    public TextClips(double width, int columns, int most, string? selected, Action<ClipItem> open, Action filled)
+    {
+        Width = width;
+        this.columns = columns; this.most = most; this.selected = selected; this.open = open; this.filled = filled;
+        Loaded += (_, _) => { ClipLibrary.Changed -= Fill; ClipLibrary.Changed += Fill; };
+        Unloaded += (_, _) => ClipLibrary.Changed -= Fill;
+        Fill();
+    }
+
+    void Fill()
+    {
+        Children.Clear();
+        foreach (var item in ClipLibrary.Items.Take(most)) Children.Add(Row(item));
+        filled();
+    }
+
+    Border Row(ClipItem item)
+    {
+        bool on = string.Equals(item.FilePath, selected, StringComparison.OrdinalIgnoreCase);
+        double w = Theme.S(68), h = Theme.S(42);
+        var picture = new Grid { Width = w, Height = h, Background = Theme.Brush(Colors.White, 0.06), Clip = new RectangleGeometry(new Rect(0, 0, w, h), 7, 7) };
+        if (ClipLibrary.Thumbs.TryGetValue(item.FilePath, out var img))
+            picture.Children.Add(new Image { Source = img, Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+        if (on) picture.Children.Add(new Border { CornerRadius = new CornerRadius(7), BorderThickness = new Thickness(2), BorderBrush = Theme.Brush(Theme.Accent) });
+        ClipPane.Badge(picture, item);
+        var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 8, 0) };
+        texts.Children.Add(Theme.Text(item.DisplayName, 11, FontWeights.Medium));
+        texts.Children.Add(Theme.Text(ClipThumb.TimeAgo(item.Date), 10, brush: Theme.Muted));
+        var row = new DockPanel();
+        DockPanel.SetDock(picture, Dock.Left);
+        row.Children.Add(picture);
+        row.Children.Add(texts);
+        var box = new Border
+        {
+            Child = row, Width = Math.Floor(Width / columns), Padding = new Thickness(0, 0, 0, 12), Background = Brushes.Transparent,
+            Cursor = Cursors.Hand, Opacity = on ? 1 : 0.85, ToolTip = Path.GetFileName(item.FilePath),
+        };
+        box.MouseEnter += (_, _) => box.Opacity = 1;
+        box.MouseLeave += (_, _) => box.Opacity = on ? 1 : 0.85;
+        DragOut.Attach(box, item.FilePath, () => open(item));
+        return box;
     }
 }
 
@@ -1385,7 +1452,7 @@ sealed class ClipView : StackPanel
         transport.Children.Add(timeline);
         Children.Add(transport);
 
-        saveAs = new SaveAsRow(w, p, UpdateConfirm, square: style != PaneStyle.Standard) { Visibility = Visibility.Collapsed, Margin = new Thickness(0, Theme.S(8), 0, 0) };
+        saveAs = new SaveAsRow(w, p, UpdateConfirm, square: style is not (PaneStyle.Standard or PaneStyle.Text)) { Visibility = Visibility.Collapsed, Margin = new Thickness(0, Theme.S(8), 0, 0) };
         Children.Add(saveAs);
 
         ticker.Tick += (_, _) => UpdateClock();
