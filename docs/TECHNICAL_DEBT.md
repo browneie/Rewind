@@ -71,6 +71,11 @@ Known problems and limits. Add to this when you leave something behind, and move
 - **What:** it compiles, and picking the lines was tested on a Mac. Nobody has seen it on screen.
 - **Fix:** look at `whats-new.png` from `--render-ui`, then open the overlay after an update.
 
+### Many clean-ups at very high bitrates (Windows)
+- **Where:** `VideoEncoder.Deliver`, `Av1.ToMp4` and `Nal.ToMp4`
+- **What:** every frame is copied a few times on its way to the replay. At 150 Mbps those copies had .NET clean up its memory about 10 times a second in a test, for 0.6% of the time; at 26 Mbps, every 4 seconds.
+- **Fix:** use the same arrays again, if someone notices the CPU use.
+
 ### Fitting a clip with Windows' own encoder hasn't been tried (Windows)
 - **Where:** `ClipSharer.Fit` in `Share.cs`, `software` in `VideoEncoder.cs`
 - **What:** an RTX 5070 wouldn't go low enough for a very small limit, so Windows' own H.264 encoder takes over when the card is far off. It compiles; nobody has run it. It's also slower.

@@ -60,7 +60,7 @@ static class SelfTest
         }
         ReplayBuffer Buffer(long limit = long.MaxValue, string? to = null, bool game = true)
         {
-            var r = new ReplayBuffer { Duration = 5, Long = new LongReplay(limit, to ?? folder, Reserve: 0) };
+            var r = new ReplayBuffer { Memory = new(20_000), Duration = 5, Long = new LongReplay(limit, to ?? folder, Reserve: 0) };
             if (game) r.SetInGame("Roblox", t0);
             return r;
         }
@@ -72,7 +72,7 @@ static class SelfTest
             var v = Mp4Reader.Open(path).Video!;
             var bytes = File.ReadAllBytes(path);
             return v.Count == count && Enumerable.Range(0, count).All(i =>
-                v.IsSync(i) == frames[first + i].IsKey && bytes.AsSpan((int)v.Offsets[i], v.Sizes[i]).SequenceEqual(frames[first + i].Data));
+                v.IsSync(i) == frames[first + i].IsKey && bytes.AsSpan((int)v.Offsets[i], v.Sizes[i]).SequenceEqual(frames[first + i].Data.Span));
         }
 
         // All of it a game: 5 to 15 s in memory, the rest on the drive, and one clip across both.
@@ -128,6 +128,16 @@ static class SelfTest
         Play(plain);
         using (var snap = plain.Snapshot(double.PositiveInfinity))
             Check(Files() == 0 && Math.Abs(plain.BufferedSeconds - 5) < 0.1 && snap.Seconds < 6.1, "without a game");
+
+        // Its memory is used again, but never while a clip that's being saved still reads it.
+        var steady = Buffer(game: false);
+        Play(steady, to: 20);
+        int made = steady.Memory.Made;
+        Play(steady, 20, 45);
+        Check(steady.Memory.Made == made, $"a steady replay went from {made} to {steady.Memory.Made} blocks of memory");
+        var early = steady.Snapshot();
+        Play(steady, 45);
+        Check(Saved(early, (int)((early.Start - t0) * fps / Clock.Second), (int)(early.Seconds * fps + 0.5) + 1), "a clip changed while it was being saved");
 
         var limited = Buffer(limit: 1_000_000);
         Play(limited);

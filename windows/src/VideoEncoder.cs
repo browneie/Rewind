@@ -47,11 +47,13 @@ sealed record EncoderTuning(int RateControl = 1, double PeakFactor = 1.5, double
     };
 }
 
-sealed class EncodedFrame(long pts, bool isKey, byte[] data, CodecConfig config)
+sealed class EncodedFrame(long pts, bool isKey, ReadOnlyMemory<byte> data, CodecConfig config)
 {
     public long Pts { get; } = pts;
     public bool IsKey { get; } = isKey;
-    public byte[] Data { get; } = data;
+    public ReadOnlyMemory<byte> Data { get; } = data;
+    /// Set for a replay's frames: what `Data` is in. Hold it (Acquire) for as long as the frame is used.
+    public FootageMemory.Block? Block { get; init; }
     public CodecConfig Config { get; } = config;
     public int Size => Data.Length;
 }

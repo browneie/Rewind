@@ -43,6 +43,9 @@ Finishing a file needs some room, and a completely full drive causes trouble for
 ## 2026-12: Cleanup needs the full dated name
 Any file starting with "Replay " used to count, so a clip renamed to "Replay best clutch" could go to the Trash. The clip list still uses the looser rule, because showing too much does no harm.
 
+## 2026-12: A replay's frames share blocks of memory (Windows)
+.NET let old frames pile up until a replay took twice its size: 297 MB for 149 MB of footage at 26 Mbps, 1,793 MB for 859 MB at 150. In blocks that are used again it's 171 and 922 MB, measured with made-up frames on a Mac. .NET's own memory-saving setting got close too, but stopped everything for up to 0.56 seconds, which would cost frames.
+
 ## 2026-12: No infinite replay in memory
 At 50 Mbps an hour is over 20 GB. Longer replays need older footage moved to the drive, which long replays now do. A special compressed format was rejected: the video is already compressed.
 

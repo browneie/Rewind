@@ -17,6 +17,7 @@ sealed record ReplaySnapshot(List<ReplayChunk> Older, List<EncodedFrame> Video, 
         if (disposed) return;
         disposed = true;
         foreach (var c in Older) c.Release();
+        foreach (var f in Video) f.Block?.Release();
     }
 }
 
@@ -37,6 +38,7 @@ sealed class ReplayBuffer
 
     readonly object gate = new();
     readonly List<EncodedFrame> video = new();
+    internal FootageMemory Memory { get; init; } = new(4_000_000);
     long videoBytes, audioBytes;
     double duration = 120;
     AudioTrack[][] groups = { new[] { AudioTrack.System }, new[] { AudioTrack.Mic } };
@@ -144,7 +146,7 @@ sealed class ReplayBuffer
                 if (!frame.IsKey) return;
                 InterruptLocked();
             }
-            video.Add(frame);
+            video.Add(Memory.Keep(frame));
             videoBytes += frame.Size;
             pipeline?.NoteMedia(frame.Pts);
             foreach (var a in apps.Values) a.Pipeline.NoteMedia(frame.Pts);
@@ -281,7 +283,11 @@ sealed class ReplayBuffer
 
     void DropLocked(int count)
     {
-        for (int i = 0; i < count; i++) videoBytes -= video[i].Size;
+        for (int i = 0; i < count; i++)
+        {
+            videoBytes -= video[i].Size;
+            video[i].Block?.Release();
+        }
         video.RemoveRange(0, count);
     }
 
@@ -415,6 +421,7 @@ sealed class ReplayBuffer
             }
             var older = chunks.GetRange(Math.Max(from - 1, run), chunks.Count - Math.Max(from - 1, run));
             foreach (var c in older) c.Acquire();
+            foreach (var f in video) f.Block?.Acquire();
 
             var audio = new List<AudioPackets>();
             if (pipeline != null)
@@ -469,8 +476,8 @@ sealed class ReplayBuffer
     {
         lock (gate)
         {
-            video.Clear();
-            videoBytes = 0;
+            DropLocked(video.Count);
+            Memory.Clear();
             ReleaseLocked(chunks.Count);
             ResetAudioLocked();
         }
@@ -513,8 +520,7 @@ sealed class ReplayBuffer
                 DropLocked(key);
             }
         }
-        video.Clear();
-        videoBytes = 0;
+        DropLocked(video.Count);
     }
 
     public double BufferedSeconds

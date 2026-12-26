@@ -211,11 +211,11 @@ sealed class Mp4Muxer : IDisposable
         return tracks.Count - 1;
     }
 
-    public void Write(int track, byte[] data, long dts, bool sync)
+    public void Write(int track, ReadOnlyMemory<byte> data, long dts, bool sync)
     {
-        if (fastStart) { Write(track, data.Length, dts, sync, () => data); return; }
+        if (fastStart) { Write(track, data.Length, dts, sync, data.ToArray); return; }
         AddSample(track, data.Length, dts, sync);
-        fs!.Write(data);
+        fs!.Write(data.Span);
         position += data.Length;
         journal!.Write((byte)'S');
         journal.Write((byte)track);

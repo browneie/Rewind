@@ -112,7 +112,7 @@ static class ClipConverter
                             try
                             {
                                 long offset = spillFs.Position;
-                                spillFs.Write(frame.Data);
+                                spillFs.Write(frame.Data.Span);
                                 frames.Add((frame.Pts, frame.IsKey, offset, frame.Size));
                             }
                             catch (Exception ex) { encoderError ??= ex; }

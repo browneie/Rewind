@@ -9,7 +9,7 @@ sealed record FootagePart(IReadOnlyList<(long Pts, int Size, bool IsKey)> Video,
     IReadOnlyList<(SoundInfo Info, IReadOnlyList<(long Index, int Size)> Packets, Func<int, byte[]> Load)> Sounds)
 {
     public static FootagePart Of(IReadOnlyList<EncodedFrame> video, IReadOnlyList<AudioPackets> audio) => new(
-        video.Select(f => (f.Pts, f.Size, f.IsKey)).ToArray(), i => video[i].Data,
+        video.Select(f => (f.Pts, f.Size, f.IsKey)).ToArray(), i => video[i].Data.ToArray(),
         audio.Select(a => (a.Info, (IReadOnlyList<(long, int)>)a.Packets.Select(p => (p.Index, p.Data.Length)).ToArray(), (Func<int, byte[]>)(i => a.Packets[i].Data))).ToArray());
 }
 
@@ -35,11 +35,14 @@ sealed class ReplayChunk
     FileStream? file;
     long indexAt;
     int references = 1;
+    /// Somebody is reading the copy in memory.
+    bool lent;
 
     public ReplayChunk(IReadOnlyList<EncodedFrame> video, IReadOnlyList<AudioPackets> audio, long end, string game)
     {
         this.video = video;
         this.audio = audio;
+        foreach (var f in video) f.Block?.Acquire();
         sounds = audio.Select(a => a.Info).ToArray();
         Start = video[0].Pts;
         End = end;
@@ -56,7 +59,13 @@ sealed class ReplayChunk
     public void Release()
     {
         if (Interlocked.Decrement(ref references) > 0) return;
-        lock (gate) { file?.Dispose(); video = null; audio = null; }
+        lock (gate)
+        {
+            file?.Dispose();
+            foreach (var f in video ?? []) f.Block?.Release();
+            video = null;
+            audio = null;
+        }
     }
 
     /// Writes it to `folder` and lets go of the copy in memory. Stays in memory if that fails.
@@ -72,7 +81,7 @@ sealed class ReplayChunk
             1 << 20, FileOptions.DeleteOnClose);
         try
         {
-            foreach (var f in video) stream.Write(f.Data);
+            foreach (var f in video) stream.Write(f.Data.Span);
             foreach (var a in audio) foreach (var (_, data) in a.Packets) stream.Write(data);
             long at = stream.Position;
             var w = new BinaryWriter(stream);
@@ -85,7 +94,15 @@ sealed class ReplayChunk
             }
             w.Flush();
             stream.Flush();
-            lock (gate) { file = stream; indexAt = at; this.video = null; this.audio = null; }
+            lock (gate)
+            {
+                file = stream;
+                indexAt = at;
+                // A clip being saved may still be reading it: then it's left for .NET to clear away.
+                if (!lent) foreach (var f in video) f.Block?.Release();
+                this.video = null;
+                this.audio = null;
+            }
         }
         catch { try { stream.Dispose(); } catch { } throw; } // on a full drive, the last buffered bytes don't fit
     }
@@ -96,7 +113,7 @@ sealed class ReplayChunk
         FileStream stream;
         lock (gate)
         {
-            if (video != null && audio != null) return FootagePart.Of(video, audio);
+            if (video != null && audio != null) { lent = true; return FootagePart.Of(video, audio); }
             stream = file ?? throw new RewindException("Part of the replay is gone.");
         }
         var handle = stream.SafeFileHandle;

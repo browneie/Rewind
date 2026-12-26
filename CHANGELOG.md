@@ -13,6 +13,7 @@ What changed for users, newest first. Full notes are on the [releases page](http
 - Windows: **Import from another recorder** (Settings → General) copies the replay length, shortcuts, video settings and clip folder from OBS Studio, NVIDIA ShadowPlay, AMD Software or Xbox Game Bar, as far as each one has them. You see what changes first.
 - Keys and clicks: pick which keys and mouse buttons are recorded and drawn, now also 1 to 5, Tab, Alt or Option, T, G, Z to B and the middle and side buttons, and where on the clip they go.
 - Windows: **Encoder preset** (Settings → Video): Balanced and Fastest ask less of the graphics card, for a little less quality. Best quality is what Rewind always used, and stays the default. Importing from OBS Studio picks the closest one to an NVIDIA preset.
+- Windows: Instant Replay takes about half the memory it did for the same footage.
 - Windows: Copy fits long clips under a small size limit on NVIDIA cards too. Before, it gave up when the card's encoder couldn't make the file small enough.
 - Windows: OBS Studio is also found when it's from Steam or was installed in another folder. Before, only in Program Files.
 - Windows: when you start recording with the overlay open, Rewind says that the picture is held until you close it.
