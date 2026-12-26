@@ -19,7 +19,7 @@ A ShadowPlay-style screen recorder for macOS. Rewind keeps the last few minutes 
 - **Trim and convert**: cut a clip without re-encoding it. You hear the sounds you've picked at their volumes while you trim.
 - **Add-ons** (Settings → Add-ons): install only what you want. Save as MP3, Save as GIF, and a converter to H.264 or HEVC at any quality from "much smaller file" to "original". You can also [make your own](https://github.com/browneie/rewind-addons).
 - **Session recap** (Settings → Add-ons): when a game closes, Rewind offers the clips you saved in it to keep or delete.
-- **Motion blur** (Settings → Add-ons): blur what moves in a clip when you trim it, with [f0e's blur](https://github.com/f0e/blur), a separate program that Rewind downloads if you ask for it. Versions after 2.8.0 have a **Stop** button to end a blur early. On a Mac it needs Apple silicon. Off by default.
+- **Motion blur** (Settings → Add-ons): blur what moves in a clip when you trim it, with [f0e's blur](https://github.com/f0e/blur), a separate program that Rewind downloads if you ask for it. A **Stop** button ends a blur early. On a Mac it needs Apple silicon. Off by default.
 - **Keys and clicks** (Settings → Add-ons): draw the keys you pressed on a clip when you trim it. You pick which keys and mouse buttons, and where they go. Others are never looked at, and only while a game is in front.
 - **Favourites**, with an optional copy in a second folder, **Undo** for deletes, **Save frame**, and dragging clips straight out of the overlay.
 - **Settings per game**: another resolution, frame rate or quality while a game is open.
@@ -126,4 +126,4 @@ The Windows files are built before anyone can see the release, so a failed build
 
 [GPL-3.0](LICENSE). You can use, change and share Rewind, but a changed version that you share has to come with its source code, under the same licence.
 
-Copyright (c) 2026 browneie and contributors. Versions up to 2.8.0 came out under the [MIT licence](docs/LICENSE-MIT.txt), which still covers the code from them.
+Copyright (c) 2026 browneie and contributors. Versions up to 2.7.0, and the first copies of 2.8.0, came out under the [MIT licence](docs/LICENSE-MIT.txt), which still covers the code from them.

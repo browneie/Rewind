@@ -133,7 +133,7 @@ Known problems and limits. Add to this when you leave something behind, and move
 
 | When | What |
 |---|---|
-| Unreleased | Rewind was MIT while its OBS game capture said it had to follow the GPL |
+| 2.8.0 | Rewind was MIT while its OBS game capture said it had to follow the GPL |
 | 2.7.0 | a full drive or a crash lost the whole recording |
 | 2.7.0 | quitting, updating or shutting down could cut off a save |
 | 2.7.0 | cleanup could take clips renamed to something like "Replay best clutch" |

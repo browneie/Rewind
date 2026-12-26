@@ -2,14 +2,6 @@
 
 What changed for users, newest first. Full notes are on the [releases page](https://github.com/browneie/Rewind/releases).
 
-## Unreleased
-
-- **Stop** a blur or a conversion while it's running, with the button beside its progress. Nothing is saved, and the original clip stays as it is.
-- Mac: quitting Rewind during a blur also stops the blur. Before, it kept running in the background.
-- Windows: when you reopen the overlay during a blur or a conversion, its progress is still there.
-- Rewind's licence is now GPL-3.0 instead of MIT. It's still free, and nothing changes in how you use it.
-- Mac: Trim works right away when you trim the same clip again, and after closing and opening the overlay during a blur.
-
 ## 2.8.0 (2026-12-26)
 
 - A new overlay layout, **Text**: plain words down the left over a soft blur, without dimming the game. Settings, your clips and the player open in the middle. Pick it in Settings → Overlay.
@@ -29,6 +21,11 @@ What changed for users, newest first. Full notes are on the [releases page](http
 - Windows: a new look for the installer, with everything on one page: tick **Start with Windows** or **Desktop shortcut** and click Install. It no longer asks for a folder.
 - Mac: with a headset that has a microphone, app sound tracks could hold the headset's microphone instead of the app, even with "Record microphone" off. Now they only ever hold the app.
 - Mac: app sound tracks no longer play too fast, or too early after the app was quiet for a moment. You'd hear it after picking sounds or volumes in Trim. Clips saved before this keep the problem, but their main sound is fine.
+- **Stop** a blur or a conversion while it's running, with the button beside its progress. Nothing is saved, and the original clip stays as it is.
+- Mac: quitting Rewind during a blur also stops the blur. Before, it kept running in the background.
+- Windows: when you reopen the overlay during a blur or a conversion, its progress is still there.
+- Rewind's licence is now GPL-3.0 instead of MIT. It's still free, and nothing changes in how you use it.
+- Mac: Trim works right away when you trim the same clip again, and after closing and opening the overlay during a blur.
 
 ## 2.7.0 (2026-12-23)
 

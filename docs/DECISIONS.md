@@ -5,7 +5,7 @@ Choices that aren't obvious from the code, and why they were made. Add new ones 
 Entries marked (inferred) give the likeliest reason from the code and history. Nobody wrote the reason down at the time, so check with the owner before relying on it.
 
 ## 2026-12: Rewind is GPL-3.0
-It was MIT up to 2.8.0. OBS game capture speaks the protocol of OBS's hook, which is GPL-2.0 or later, so the MIT licence contradicted the note in `ObsGameCapture.cs`. GPL-3.0 settles that, and means that changed versions people share stay open. Released versions stay MIT, and the MIT notice for the code from them is in `docs/LICENSE-MIT.txt`. `browneie/rewind-addons` stays MIT, so add-ons can use any licence.
+It was MIT up to 2.7.0, and in the first copies of 2.8.0. OBS game capture speaks the protocol of OBS's hook, which is GPL-2.0 or later, so the MIT licence contradicted the note in `ObsGameCapture.cs`. GPL-3.0 settles that, and means that changed versions people share stay open. Released versions stay MIT, and the MIT notice for the code from them is in `docs/LICENSE-MIT.txt`. `browneie/rewind-addons` stays MIT, so add-ons can use any licence.
 
 ## 2026-12: Add-ons are separate programs, in their own repository
 Save as MP3, Save as GIF and the converter's formats moved to `browneie/rewind-addons`, and only show up once installed. Each is a small program that Rewind starts for one clip, so a broken one can't stop a recording, and anyone can write one without knowing Rewind's code. Rewind reads the clip for them, so most need no video code. On Windows a .NET add-on runs inside a second copy of Rewind.exe, which has .NET in it; its own copy would be 70 MB each.
