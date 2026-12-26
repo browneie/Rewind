@@ -626,38 +626,41 @@ sealed class SettingsContent : StackPanel
     /// Motion blur: the switch, then f0e blur's download or its settings.
     void BuildBlurSection()
     {
-        bool have = F0eBlur.Installed, own = File.Exists(F0eBlur.OwnSettings);
+        bool have = F0eBlur.Installed;
         var get = new Button();
         get.Click += async (_, _) =>
         {
-            if (!Ask("Install f0e blur?", $"Rewind downloads f0e's own installer ({F0eBlur.DownloadSize / 1_000_000} MB, from github.com/f0e/blur) and runs it. " +
-                     "Windows may ask for permission. It's a separate, free program (GPL-3.0) that Rewind runs for you, and you can remove it in Windows' settings.", "Install")) return;
+            if (!Ask(have ? "Update f0e blur?" : "Install f0e blur?", $"Rewind downloads f0e's own installer ({BlurRelease.Known.Windows[0].Size / 1_000_000} MB, from GitHub) and runs it. " +
+                     "Windows may ask for permission. It's a separate, free program (GPL-3.0) that Rewind runs for you, and you can remove it in Windows' settings.", have ? "Update" : "Install")) return;
             await Installing("f0e blur", F0eBlur.Install, "Trim a clip and turn on Motion blur.");
         };
+        var getLabel = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
         var value = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Width = 28, TextAlignment = TextAlignment.Right };
-        var slider = new Slider { Minimum = 1, Maximum = 100, Width = 180, Value = s.BlurOptions.Strength, TickFrequency = 1, IsSnapToTickEnabled = true, SmallChange = 1, LargeChange = 10 };
-        slider.ValueChanged += (_, _) => s.BlurOptions = s.BlurOptions with { Strength = (int)slider.Value };
-        var strength = new StackPanel { Orientation = Orientation.Horizontal };
-        strength.Children.Add(slider);
-        strength.Children.Add(value);
+        var slider = new Slider { Minimum = 0.1, Maximum = BlurOptions.Most, Width = 180, Value = s.BlurOptions.Amount, SmallChange = 0.1, LargeChange = 0.5 };
+        slider.ValueChanged += (_, _) => { if (!building) s.BlurOptions = s.BlurOptions with { Amount = Math.Round(slider.Value, 1) }; };
+        var amount = new StackPanel { Orientation = Orientation.Horizontal };
+        amount.Children.Add(slider);
+        amount.Children.Add(value);
         refreshers.Add(() =>
         {
             have = F0eBlur.Installed;
-            own = File.Exists(F0eBlur.OwnSettings);
-            value.Text = s.BlurOptions.Strength.ToString();
-            get.Content = installing == "f0e blur" ? "Installing…" : "Install…";
+            value.Text = s.BlurOptions.Amount.ToString("F1");
+            if (Math.Abs(slider.Value - s.BlurOptions.Amount) > 0.06) slider.Value = s.BlurOptions.Amount; // changed in Trim
+            getLabel.Text = !have ? "Blur needs f0e blur" : F0eBlur.Update is { } u ? $"f0e blur {u.Version} is out" : "f0e blur is ready";
+            get.Content = installing == "f0e blur" ? "Installing…" : have ? "Update…" : "Install…";
             get.IsEnabled = installing == null;
+            get.Visibility = !have || F0eBlur.Update != null ? Visibility.Visible : Visibility.Collapsed;
         });
-        bool Mine() => s.Blur && have && !(own && s.BlurOptions.OwnSettings);
+        bool On() => s.Blur;
         Section("Motion blur", new[]
         {
             Toggle("Motion blur (in Trim)", s.Blur, v => { s.Blur = v; Refresh(); }),
-            OnlyIf(() => s.Blur && !have, Row("Needs f0e blur", get)),
-            OnlyIf(() => s.Blur && have, Row("f0e blur", new TextBlock { Text = "Found on this PC" })),
-            OnlyIf(() => s.Blur && have && own, Toggle("Use the blur app's settings", s.BlurOptions.OwnSettings, v => { s.BlurOptions = s.BlurOptions with { OwnSettings = v }; Refresh(); })),
-            OnlyIf(Mine, Row("Strength", strength)),
-            OnlyIf(Mine, Row("Frame rate", Combo(new[] { ("Same as the clip", 0), ("60 fps", 60), ("30 fps", 30) }, s.BlurOptions.Fps, v => s.BlurOptions = s.BlurOptions with { Fps = v }))),
-        }, Footer("Blurs what moves in a clip you trim, with f0e blur (github.com/f0e/blur), a separate program."));
+            OnlyIf(On, Row(getLabel, get)),
+            OnlyIf(On, Row("Blur amount", amount)),
+            OnlyIf(On, Row("Frame rate", Combo(new[] { ("Same as the clip", 0), ("60 fps", 60), ("30 fps", 30) }, s.BlurOptions.Fps, v => s.BlurOptions = s.BlurOptions with { Fps = v }))),
+            OnlyIf(On, Row("Smoothness (more takes longer)", Combo(new[] { 600, 1200, 2400 }.Select(n => ($"{n} frames a second", n)), s.BlurOptions.Smoothness, v => s.BlurOptions = s.BlurOptions with { Smoothness = v }))),
+            OnlyIf(On, Row("Style", Combo(BlurOptions.Styles, s.BlurOptions.Style, v => s.BlurOptions = s.BlurOptions with { Style = v }))),
+        }, Footer("Blurs what moves in a clip you trim, with f0e blur (github.com/f0e/blur), a separate program. Check for Updates looks for a newer one too."));
     }
 
     /// Record keys and clicks: the switch, then which ones and where they're drawn.

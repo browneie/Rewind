@@ -516,7 +516,7 @@ final class ClipPreview: ObservableObject {
         let choice = soundChoice, names = soundNames, volumes = soundVolumes
         if format == .gif { saveGIF(source, range: range); return }
         let keys = drawInputs ? inputs.map { InputOverlay(track: $0, keys: Settings.shared.inputKeys, place: Settings.shared.inputPlace) } : nil
-        let blur = addBlur && Settings.shared.blur ? Settings.shared.blurOptions : nil
+        let blur = addBlur && Settings.shared.blur && BlurDownload.shared.installed ? Settings.shared.blurOptions : nil
         if keys != nil || blur != nil {
             Task {
                 // Changing the picture means re-encoding: "Original" keeps the clip's own format and bitrate.
@@ -829,6 +829,7 @@ private struct ClipThumb: View {
 /// Under the player while trimming: what to save the trimmed part as, and how hard to compress it.
 struct SaveAsRow: View {
     @ObservedObject private var preview = ClipPreview.shared
+    @ObservedObject private var blurAddon = BlurDownload.shared
     @ObservedObject private var settings = Settings.shared
     @Environment(\.squareChrome) private var square
 
@@ -861,7 +862,7 @@ struct SaveAsRow: View {
                 }
                 Text(preview.exportFormat == .gif
                      ? "Drag the handles around up to \(Int(GifMaker.maxSeconds)) seconds, then click Trim. GIFs have no sound; the original is kept."
-                     : settings.blur && preview.addBlur
+                     : settings.blur && preview.addBlur && blurAddon.installed
                      ? "Drag the yellow handles, then click Trim. Blurring takes a while, about 10 seconds for each second of a big clip; the original is kept."
                      : preview.drawInputs && preview.exportFormat == .original
                      ? "Drag the yellow handles, then click Trim. Drawing the keys re-encodes the video at its own quality; the original is kept."
@@ -964,11 +965,30 @@ struct SaveAsRow: View {
         }
     }
 
-    private var blurRow: some View {
+    @ViewBuilder private var blurRow: some View {
         HStack(spacing: Theme.s(8)) {
             Text("Blur").font(Theme.font(10.5, .semibold)).foregroundStyle(.secondary).frame(width: labelWidth, alignment: .leading)
-            pill("Motion blur", on: preview.addBlur) { preview.addBlur.toggle() }
-                .help("Blurs what moves in the saved clip. How much is in Settings, Add-ons")
+            if blurAddon.installed {
+                pill("Motion blur", on: preview.addBlur) { preview.addBlur.toggle() }.help("Blurs what moves in the saved clip")
+                if preview.addBlur {
+                    Slider(value: $settings.blurOptions.amount, in: BlurOptions.amounts)
+                        .tint(Theme.accent).controlSize(.small).frame(maxWidth: Theme.s(130)).accessibilityLabel("Blur amount")
+                    Text(String(format: "%.1f", settings.blurOptions.amount)).font(Theme.font(10.5, .semibold)).monospacedDigit()
+                }
+            } else {
+                pill(blurAddon.busy ? "Downloading…" : "Download the blur add-on (\(BlurDownload.size))", on: false) { blurAddon.install() }.disabled(blurAddon.busy)
+            }
+        }
+        if preview.addBlur, blurAddon.installed {
+            FlowLayout(spacing: Theme.s(4)) {
+                ForEach([(0, "Same fps"), (60, "60 fps"), (30, "30 fps")], id: \.0) { fps, name in
+                    pill(name, on: settings.blurOptions.fps == fps) { settings.blurOptions.fps = fps }
+                }
+                ForEach(BlurOptions.styles, id: \.0) { style, name in
+                    pill(name, on: settings.blurOptions.style == style) { settings.blurOptions.style = style }
+                }
+            }
+            .padding(.leading, labelWidth + Theme.s(8))
         }
     }
 

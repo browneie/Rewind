@@ -865,11 +865,15 @@ enum SelfTest {
 
     /// f0e blur's settings, frame rates and progress. (The Windows self-test has the same examples.)
     private static func testBlurRules() -> Bool {
-        let plain = F0eBlur.config(BlurOptions(strength: 45, fps: 60), clipFps: 120)
-        let own = F0eBlur.config(BlurOptions(ownSettings: true), clipFps: 120, own: "[blur v2.45]\n\n- blur\nblur amount: 0.7\nquality: 30\ntimescale: true\ninput timescale: 2\nadvanced: false\n- advanced\ndeduplicate range: 9\n")
-        let ok = plain.contains("blur amount: 1.60\nblur output fps: 60\n") && plain.contains("\ntimescale: false\n")
-            && F0eBlur.config(BlurOptions(strength: 90, fps: 60), clipFps: 30).contains("blur amount: 3.20\nblur output fps: 30\n")
-            && own.contains("blur amount: 0.7\n") && own.contains("-crf 10 -bf 0\n") && !own.contains("timescale: true") && !own.contains("range: 9")
+        let plain = F0eBlur.config(BlurOptions(fps: 60), clipFps: 120)
+        func listed(_ version: String, _ place: String) -> String? {
+            let file = "{\"url\":\"\(place)a\",\"sha256\":\"00\",\"size\":1}"
+            return try? BlurRelease.newest(in: Data("{\"blur\":{\"version\":\"\(version)\",\"mac\":[\(file),\(file)],\"windows\":[\(file)]}}".utf8)).version
+        }
+        let f0e = "https://github.com/f0e/blur/releases/download/"
+        let ok = plain.contains("blur amount: 1.60\nblur output fps: 60\nblur weighting: gaussian_sym\n") && plain.contains("\ninterpolated fps: 1200\n") && plain.contains("\ntimescale: false\n")
+            && F0eBlur.config(BlurOptions(amount: 0.7, fps: 60, style: "equal"), clipFps: 30).contains("blur amount: 0.70\nblur output fps: 30\nblur weighting: equal\n")
+            && listed("2.46", f0e) == "2.46" && listed("2.44", f0e) == "2.45" && listed("2.46", "https://example.com/") == nil && listed("2.46", f0e + "../") == nil
             && F0eBlur.steadyFps([0, 1 / 60, 2 / 60, 1, 1 + 1 / 60, 1 + 2 / 60]) == 60 && F0eBlur.steadyFps([]) == 60
             && F0eBlur.fraction("1.0% complete (1/60)\n28.3% complete (17/60, 0.31 fps)\n") == 28.3 / 100 && F0eBlur.fraction("Finished") == nil
         print("\(ok ? "" : "FAIL ")f0e blur's rules: \(ok ? "ok" : "wrong")")

@@ -73,9 +73,15 @@ sealed class Updater
             {
                 Set(Phase.UpToDate);
                 if (!userInitiated) Toast.Release();
+                if (await F0eBlur.CheckForUpdate())
+                {
+                    Changed?.Invoke();
+                    Toast.Show($"f0e blur {F0eBlur.Update!.Version} is available", "Update the add-on in Settings, Add-ons.", Sym.Download, Theme.Accent, duration: 12);
+                }
                 return;
             }
             Offer = release;
+            await F0eBlur.CheckForUpdate(); // shown in Settings; one notice at a time
             Set(Phase.Available);
             if (!userInitiated)
             {
@@ -206,6 +212,8 @@ sealed class Updater
         Set(Phase.Failed, message);
         Toast.Show("Couldn't update Rewind", message, Sym.Warning, Theme.Orange, duration: 8);
     }
+
+    public static Task<string> Text(Uri url) => Http.GetStringAsync(url);
 
     public static async Task Fetch(Uri url, string file)
     {

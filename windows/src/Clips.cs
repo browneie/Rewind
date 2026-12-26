@@ -1635,7 +1635,7 @@ sealed class ClipView : StackPanel
         int[]? audio = saveAs!.AudioChoice;
         var volumes = saveAs.Volumes;
         var keys = saveAs.DrawKeys && format != ExportFormat.Gif && inputs != null ? new InputOverlay(inputs, s.InputKeys, s.InputPlace) : null;
-        var blur = s.Blur && SaveAsRow.AddBlur && format != ExportFormat.Gif ? s.BlurOptions : null;
+        var blur = s.Blur && SaveAsRow.AddBlur && F0eBlur.Installed && format != ExportFormat.Gif ? s.BlurOptions : null;
         string doing = format == ExportFormat.Gif ? "Making the GIF" : blur != null ? "Blurring" : keys != null ? "Drawing your keys" : $"Converting to {format.Label()}";
         bool sound = audio is not { Length: 0 };
         string with = audio is { Length: > 0 } ? " with " + saveAs.ChosenNames : sound ? "" : " without sound";
@@ -1740,7 +1740,7 @@ sealed class SaveAsRow : StackPanel
     bool hasKeys;
     /// Draw the noted keys and clicks on what's saved.
     public bool DrawKeys { get; private set; }
-    readonly StackPanel blurRow = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, Theme.S(6)) };
+    readonly WrapPanel blurRow = new() { Margin = new Thickness(0, 0, 0, Theme.S(6)) };
     /// Blur what's saved (Settings → Add-ons → Motion blur). Remembered while Rewind is open.
     public static bool AddBlur { get; private set; }
     readonly TextBlock soundNote;
@@ -1943,7 +1943,23 @@ sealed class SaveAsRow : StackPanel
         blurRow.Visibility = s.Blur && !gif ? Visibility.Visible : Visibility.Collapsed;
         blurRow.Children.Clear();
         blurRow.Children.Add(RowLabel("Blur"));
-        Pill(blurRow, "Motion blur", AddBlur, "Blurs what moves in the saved clip. How much is in Settings, Add-ons", () => AddBlur = !AddBlur);
+        Pill(blurRow, "Motion blur", AddBlur, "Blurs what moves in the saved clip. More options are in Settings, Add-ons", () => AddBlur = !AddBlur);
+        if (s.Blur && AddBlur && !gif)
+        {
+            var amount = Theme.Text($"{s.BlurOptions.Amount:F1}", 10.5, FontWeights.SemiBold, p.TextBrush);
+            amount.VerticalAlignment = VerticalAlignment.Center;
+            amount.Margin = new Thickness(Theme.S(8), 0, Theme.S(8), 0);
+            var bar = new QualitySlider(p) { Width = Theme.S(110), Height = Theme.S(20), Margin = new Thickness(Theme.S(5), 0, 0, 0), Value = (int)Math.Round(s.BlurOptions.Amount / BlurOptions.Most * 100), ToolTip = "Blur amount" };
+            bar.Changed += v =>
+            {
+                s.BlurOptions = s.BlurOptions with { Amount = Math.Max(Math.Round(v / 100.0 * BlurOptions.Most, 1), 0.1) };
+                amount.Text = $"{s.BlurOptions.Amount:F1}";
+            };
+            blurRow.Children.Add(bar);
+            blurRow.Children.Add(amount);
+            foreach (var (label, style) in BlurOptions.Styles)
+                Pill(blurRow, label, s.BlurOptions.Style == style, "How the blur is blended", () => s.BlurOptions = s.BlurOptions with { Style = style });
+        }
 
         void Pill(Panel row, string label, bool on, string tip, Action click)
         {
@@ -1966,6 +1982,7 @@ sealed class SaveAsRow : StackPanel
         note.Text = s.ExportFormat == ExportFormat.Av1 && !VideoEncoder.HasHardwareEncoder(VideoCodec.Av1)
             ? "This PC's graphics card can't encode AV1, so converting will fail. " + ClipConverter.Av1Needs
             : gif ? $"Drag the handles around up to {GifMaker.MaxSeconds:0} seconds, then click Save GIF. GIFs have no sound; the original is kept."
+            : s.Blur && AddBlur && !F0eBlur.Installed ? "Blur needs f0e blur, which isn't installed yet. Get it in Settings, Add-ons. Until then clips are saved without blur."
             : s.Blur && AddBlur ? "Drag the handles, then click Trim. Blurring takes a while, often much longer than the clip itself; the original is kept."
             : DrawKeys && !convert ? "Drag the handles, then click Trim. Drawing the keys re-encodes the video at its own quality; the original is kept."
             : convert

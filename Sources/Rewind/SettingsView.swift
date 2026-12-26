@@ -761,7 +761,7 @@ struct SettingsPageView: View {
     // MARK: Add-ons
 
     @ViewBuilder private var addons: some View {
-        ToggleRow(title: "Motion blur", hint: "Adds Blur to Trim, with f0e blur", isOn: $s.blur.animation(.easeOut(duration: 0.15)))
+        ToggleRow(title: "Motion blur", hint: "Adds Blur to Trim", isOn: $s.blur.animation(.easeOut(duration: 0.15)))
         if s.blur { Under { BlurRows() } }
         ToggleRow(title: "Record keys and clicks", hint: "Trim can then draw them on the clip", isOn: $s.recordInputs.animation(.easeOut(duration: 0.15)))
             .onChange(of: s.recordInputs) { _, on in if on { CGRequestListenEventAccess() } }
@@ -795,7 +795,7 @@ struct SettingsPageView: View {
             SRow(title: "Capturing now", hint: c.captureInfo) { EmptyView() }
         }
         SRow(title: "Version") { Text(u.currentVersion).font(valueFont).foregroundStyle(st.value) }
-        ToggleRow(title: "Check for updates when Rewind starts", isOn: $s.checkForUpdates)
+        ToggleRow(title: "Check for updates when Rewind starts", hint: "Rewind and its add-ons", isOn: $s.checkForUpdates)
         SRow(title: "Updates", hint: updateStatus) { updateButton }
         Note(text: "Updates come from Rewind's GitHub releases. Each one is checked against Rewind's signing key before it's installed, then Rewind reopens by itself.")
         SRow(title: "Uninstall Rewind",
@@ -1007,33 +1007,26 @@ private struct BlurRows: View {
 
     var body: some View {
         if !F0eBlur.supported {
-            Note(text: "f0e blur only runs on Macs with Apple silicon.")
-        } else if !download.installed {
-            let size = ByteCountFormatter.string(fromByteCount: download.found ? F0eBlur.programSize : F0eBlur.size, countStyle: .file)
-            SRow(title: download.found ? "Found blur on this Mac" : "Download f0e blur",
-                 hint: download.found ? "Rewind only needs its command-line part, \(size) from its GitHub page" : "\(size) from its GitHub page, about 350 MB once unpacked") {
-                SButton(title: download.busy ? "Downloading…" : download.found ? "Use it" : "Download") { download.install() }.disabled(download.busy).opacity(download.busy ? 0.4 : 1)
-            }
-            .onAppear { download.look() }
-            note
+            Note(text: "Motion blur only works on Macs with Apple silicon.")
         } else {
-            let own = FileManager.default.fileExists(atPath: F0eBlur.ownSettings.path)
-            if own { ToggleRow(title: "Use the blur app's settings", hint: "The look you set up in f0e's own app", isOn: $s.blurOptions.ownSettings) }
-            if !own || !s.blurOptions.ownSettings {
-                strength
-                ChoiceRow(title: "Frame rate", options: [(0, "Same as the clip"), (60, "60"), (30, "30")], selection: $s.blurOptions.fps)
+            if !download.installed {
+                SRow(title: "Download the add-on", hint: "\(BlurDownload.size), about 350 MB once unpacked. Blur needs it") { button("Download") }
             }
-            SRow(title: "f0e blur is ready", hint: "Remove only deletes Rewind's copy") { SButton(title: "Remove") { download.remove() } }
-            note
+            SliderRow(title: "Blur amount", hint: String(format: "%.1f", s.blurOptions.amount), value: $s.blurOptions.amount, range: BlurOptions.amounts)
+            ChoiceRow(title: "Frame rate", options: [(0, "Same as the clip"), (60, "60"), (30, "30")], selection: $s.blurOptions.fps)
+            ChoiceRow(title: "Smoothness", hint: "Frames blended each second. More takes longer", options: BlurOptions.smoothnesses, selection: $s.blurOptions.smoothness)
+            ChoiceRow(title: "Style", options: BlurOptions.styles, selection: $s.blurOptions.style)
+            if let update = download.update {
+                SRow(title: "Update to f0e blur \(update.version)", hint: "You have \(download.version ?? "")") { button("Update") }
+            } else if let version = download.version {
+                SRow(title: "f0e blur \(version)", hint: "Kept up to date with Rewind") { SButton(title: "Remove") { download.remove() }.disabled(download.busy) }
+            }
+            Note(text: "Made with f0e blur (github.com/f0e/blur, GPL-3.0), a separate program that Rewind runs for you.")
         }
     }
 
-    private var strength: some View {
-        SliderRow(title: "Strength", hint: "\(s.blurOptions.strength)",
-                  value: Binding(get: { Double(s.blurOptions.strength) }, set: { s.blurOptions.strength = Int($0.rounded()) }), range: 1...100)
-    }
-    private var note: some View {
-        Note(text: "A separate program by f0e (github.com/f0e/blur, GPL-3.0) that Rewind runs for you.")
+    private func button(_ title: String) -> some View {
+        SButton(title: download.busy ? "Downloading…" : title) { download.install() }.disabled(download.busy).opacity(download.busy ? 0.4 : 1)
     }
 }
 

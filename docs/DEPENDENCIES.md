@@ -25,7 +25,7 @@ The user can also let Rewind install OBS Studio, with winget.
 
 ## Both, at the user's choice
 
-**f0e's blur** 2.45 (GPL-3.0), for motion blur in Trim. Rewind downloads the official release from GitHub when the user asks, checks its SHA-256 against the one in `Blur`, and runs it as a separate program. If the user already has blur, Windows runs that one, and the Mac copies it when it's the same version and downloads only the command-line program. Nothing of it is in Rewind. To move to a newer version, change the address and checksums in `Blur.swift` and `Blur.cs`, and check that its settings file still has the same names.
+**f0e's blur** 2.45 (GPL-3.0), for motion blur in Trim. Rewind downloads the official release when the user asks, checks its SHA-256, and runs it as a separate program. Nothing of it is in Rewind. The version Rewind knows is in `BlurRelease` (`Blur.swift`, `Blur.cs`). Newer ones are listed in `addons.json` in `browneie/rewind-addons`, which Rewind reads when it installs blur and with its own update check. To offer a newer version, try it with both apps, then change its version, addresses and checksums there.
 
 ## Building and releasing
 
@@ -36,7 +36,7 @@ The user can also let Rewind install OBS Studio, with winget.
 
 ## Services
 
-- **f0e/blur's releases on GitHub**, only when the user installs f0e's blur. blur itself also looks for its own updates when it runs.
+- **`browneie/rewind-addons` and f0e/blur's releases on GitHub**, only when the user installs f0e's blur. blur itself also looks for its own updates when it runs.
 - **GitHub's releases API**, to check for updates. It can be turned off in Settings. The Windows app can also read the releases page when the API doesn't answer.
 
 ## Adding or updating one

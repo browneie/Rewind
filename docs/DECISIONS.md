@@ -5,7 +5,7 @@ Choices that aren't obvious from the code, and why they were made. Add new ones 
 Entries marked (inferred) give the likeliest reason from the code and history. Nobody wrote the reason down at the time, so check with the owner before relying on it.
 
 ## 2026-12: f0e's blur is downloaded, not included
-It's GPL-3.0 and 150 to 350 MB. As a separate program that Rewind runs, Rewind stays MIT and small. It comes from f0e's own release, with the checksum written in Rewind, instead of from a copy in a repo of ours: a copy would make us responsible for its source code and for SVP, a part of it that isn't free software. On the Mac, Rewind keeps its own copy because the command-line program only works inside the app, and the user's app shouldn't be changed.
+It's GPL-3.0 and 150 to 350 MB. As a separate program that Rewind runs, Rewind stays MIT and small. `browneie/rewind-addons` lists which version to get, so a new one doesn't need a new Rewind. The files themselves come from f0e's own release instead of a copy in that repo: a copy would make us responsible for its source code and for SVP, a part of it that isn't free software. On the Mac, Rewind keeps its own copy and doesn't look for a blur app the user installed. On Windows blur only comes as an installer, so it's shared with one that's already there.
 
 Apple's own motion blur (VideoToolbox, macOS 15.4) was tried and removed: it looked bad on real gameplay and smeared the score and hotbar.
 

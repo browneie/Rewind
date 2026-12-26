@@ -308,6 +308,7 @@ sealed class Settings : INotifyPropertyChanged
         public InputPlace InputPlace { get; set; }
         public bool Blur { get; set; }
         public BlurOptions BlurOptions { get; set; } = new();
+        public string BlurVersion { get; set; } = BlurRelease.Known.Version;
         public bool PhoneAccess { get; set; }
         public string PhoneKey { get; set; } = "";
         public string? NotesSeen { get; set; }
@@ -445,6 +446,8 @@ sealed class Settings : INotifyPropertyChanged
     /// Motion blur in Trim.
     public bool Blur { get => d.Blur; set => Set(d.Blur, value, v => d.Blur = v); }
     public BlurOptions BlurOptions { get => d.BlurOptions; set => Set(d.BlurOptions, value, v => d.BlurOptions = v); }
+    /// The version of f0e blur that Rewind installed.
+    public string BlurVersion { get => d.BlurVersion; set => Set(d.BlurVersion, value, v => d.BlurVersion = v); }
     /// Offer a game's new clips for review when it closes.
     public bool SessionRecap { get => d.SessionRecap; set => Set(d.SessionRecap, value, v => d.SessionRecap = v); }
     /// Add-ons: the MP3 button, and what Trim saves as.

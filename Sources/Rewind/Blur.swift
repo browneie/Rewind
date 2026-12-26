@@ -1,32 +1,67 @@
-import AppKit
 import AVFoundation
 import CryptoKit
 
-/// Settings → Add-ons → Motion blur.
-struct BlurOptions {
-    /// 1 to 100.
-    var strength = 45
-    /// The new clip's frame rate, 0 for the clip's own.
+/// Settings → Add-ons → Motion blur. The names in brackets are f0e blur's own.
+struct BlurOptions: Equatable {
+    /// How long each frame's blur is (blur amount).
+    var amount = 1.6 { didSet { amount = (amount * 10).rounded() / 10 } }
+    /// The new clip's frame rate, 0 for the clip's own (blur output fps).
     var fps = 0
-    /// Everything from the settings of the user's own blur app, instead of `strength` and `fps`.
-    var ownSettings = false
+    /// How many frames a second are made up to blend together (interpolated fps).
+    var smoothness = 1200
+    /// How those are blended (blur weighting).
+    var style = "gaussian_sym"
+
+    static let amounts = 0.1...4.0
+    static let smoothnesses = [(600, "600"), (1200, "1200"), (2400, "2400")]
+    static let styles = [("gaussian_sym", "Soft"), ("equal", "Even"), ("pyramid", "Pyramid"), ("vegas", "Vegas")]
 }
 
-/// f0e's blur (github.com/f0e/blur), as its own program: it's GPL-3.0, so nothing of it is in Rewind. Turning it on downloads
-/// the official release, one version whose checksums are written down here.
+/// One version of f0e blur: where its files are and what they have to be.
+struct BlurRelease: Decodable {
+    struct File: Decodable { let url: URL; let sha256: String; let size: Int64 }
+    let version: String
+    let mac: [File]
+
+    /// The version this Rewind was tested with. rewind-addons lists newer ones.
+    static let known = BlurRelease(version: "2.45", mac: [
+        File(url: URL(string: "https://github.com/f0e/blur/releases/download/v2.45/blur-macOS-Release-arm64.dmg")!,
+             sha256: "0efd73a2308d4c61e86dc9cc68c0185552ad994b73202d296587c06e6bc3076f", size: 142_373_901),
+        File(url: URL(string: "https://github.com/f0e/blur/releases/download/v2.45/blur-cli-macOS-Release-arm64.tar.gz")!,
+             sha256: "ebfd4987fd4d0c0e5596d0a956650b5568bc55a16aae2949695416709508d458", size: 1_074_675),
+    ])
+
+    /// The list of add-ons Rewind can download, in a repo of its own so a new version doesn't need a new Rewind.
+    private static let list = URL(string: "https://raw.githubusercontent.com/browneie/rewind-addons/main/addons.json")!
+    private static let places = ["https://github.com/f0e/blur/releases/download/", "https://github.com/browneie/rewind-addons/releases/download/"]
+
+    static func newest() async throws -> BlurRelease {
+        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: list, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw RewindError("GitHub didn't send the list of add-ons.") }
+        return try newest(in: data)
+    }
+
+    /// The listed version, or the known one when that's newer. Only files from f0e's releases or Rewind's own count.
+    static func newest(in data: Data) throws -> BlurRelease {
+        struct List: Decodable { let blur: BlurRelease }
+        let listed = try JSONDecoder().decode(List.self, from: data).blur
+        guard listed.mac.count == 2, listed.mac.allSatisfy({ f in places.contains { f.url.absoluteString.hasPrefix($0) } && !f.url.path.contains("..") }) else {
+            throw RewindError("The list of add-ons points somewhere Rewind doesn't download from.")
+        }
+        return Updater.isNewer(listed.version, than: known.version) ? listed : known
+    }
+}
+
+/// f0e's blur (github.com/f0e/blur), as its own program: it's GPL-3.0, so nothing of it is in Rewind. This is Rewind's own copy,
+/// downloaded when the user asks for it; a blur app they installed themselves is left alone.
 enum F0eBlur {
-    static let size: Int64 = 143_448_576, programSize: Int64 = 1_074_675
-    private static let release = "https://github.com/f0e/blur/releases/download/v2.45/"
-    private static let files = [
-        ("blur-macOS-Release-arm64.dmg", "0efd73a2308d4c61e86dc9cc68c0185552ad994b73202d296587c06e6bc3076f"),
-        ("blur-cli-macOS-Release-arm64.tar.gz", "ebfd4987fd4d0c0e5596d0a956650b5568bc55a16aae2949695416709508d458"),
-    ]
     /// The uninstaller removes this.
     private static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Rewind/blur")
     private static var app: URL { folder.appendingPathComponent("blur.app") }
     private static var program: URL { app.appendingPathComponent("Contents/MacOS/blur-cli") }
-    /// The settings of the blur app, for people who use it.
-    static let ownSettings = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("blur/.blur-config.cfg")
+    private static var versionFile: URL { folder.appendingPathComponent("version") }
+    /// nil when it isn't downloaded.
+    static var version: String? { isInstalled ? try? String(contentsOf: versionFile, encoding: .utf8) : nil }
 
     #if arch(arm64)
     static let supported = true
@@ -35,43 +70,33 @@ enum F0eBlur {
     #endif
     static var isInstalled: Bool { FileManager.default.isExecutableFile(atPath: program.path) }
 
-    /// The user's own blur app, when it's the version Rewind knows. It doesn't come with the command-line program.
-    static func ownApp() -> URL? {
-        NSWorkspace.shared.urlsForApplications(withBundleIdentifier: "com.f0e.blur").first {
-            $0.path != app.path && (try? checksum($0.appendingPathComponent("Contents/MacOS/Blur"))) == "4624e614f061706c927ec6acb9b2ee95dfd09dfc81c0c67b531ff040e58f5362"
-        }
-    }
-
     static func remove() throws { try FileManager.default.removeItem(at: folder) }
 
-    static func install() async throws {
+    static func install(_ release: BlurRelease) async throws {
         let fm = FileManager.default
         let work = fm.temporaryDirectory.appendingPathComponent("Rewind-blur-\(UUID().uuidString)")
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: work) }
-        let own = ownApp()
-        for (name, sum) in own == nil ? files : [files[1]] {
-            let (tmp, response) = try await URLSession.shared.download(from: URL(string: release + name)!)
+        var files: [URL] = []
+        for part in release.mac {
+            let (tmp, response) = try await URLSession.shared.download(from: part.url)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw RewindError("GitHub didn't send blur. Try again later.") }
-            let file = work.appendingPathComponent(name)
+            let file = work.appendingPathComponent("download\(files.count)")
             try fm.moveItem(at: tmp, to: file)
-            guard try checksum(file) == sum else { throw RewindError("The download isn't the blur release Rewind knows. Nothing was installed.") }
+            guard try checksum(file) == part.sha256.lowercased() else { throw RewindError("The download isn't the blur release Rewind knows. Nothing was installed.") }
+            files.append(file)
         }
         let mount = work.appendingPathComponent("mnt"), unpacked = work.appendingPathComponent("blur")
         try fm.createDirectory(at: unpacked, withIntermediateDirectories: true)
-        if let own {
-            // A copy, so the user's app stays as it is. On the same drive macOS shares the files, so it takes no room.
-            try fm.copyItem(at: own, to: unpacked.appendingPathComponent("blur.app"))
-        } else {
-            try fm.createDirectory(at: mount, withIntermediateDirectories: true)
-            try Updater.run("/usr/bin/hdiutil", ["attach", work.appendingPathComponent(files[0].0).path, "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount.path])
-            defer { Updater.eject(mount) }
-            try Updater.run("/usr/bin/ditto", [mount.appendingPathComponent("blur.app").path, unpacked.appendingPathComponent("blur.app").path])
-        }
+        try fm.createDirectory(at: mount, withIntermediateDirectories: true)
+        try Updater.run("/usr/bin/hdiutil", ["attach", files[0].path, "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mount.path])
+        defer { Updater.eject(mount) }
+        try Updater.run("/usr/bin/ditto", [mount.appendingPathComponent("blur.app").path, unpacked.appendingPathComponent("blur.app").path])
         // The command-line program looks for its parts beside itself, so it goes into the app.
-        try Updater.run("/usr/bin/tar", ["-xzf", work.appendingPathComponent(files[1].0).path, "-C", unpacked.path])
+        try Updater.run("/usr/bin/tar", ["-xzf", files[1].path, "-C", unpacked.path])
         try fm.moveItem(at: unpacked.appendingPathComponent("blur-cli-macOS-Release-arm64"), to: unpacked.appendingPathComponent("blur.app/Contents/MacOS/blur-cli"))
-        try? fm.removeItem(at: folder) // a half-finished one
+        try release.version.write(to: unpacked.appendingPathComponent("version"), atomically: true, encoding: .utf8)
+        try? fm.removeItem(at: folder) // an older version
         try fm.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.moveItem(at: unpacked, to: folder)
         guard isInstalled else { throw RewindError("The download has no blur in it.") }
@@ -85,21 +110,16 @@ enum F0eBlur {
         return sha.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    /// What's written for blur to follow. `own`: the user's settings file, of which everything about the look counts; how the
-    /// file is saved stays Rewind's choice, and so does its speed, as the sound has to fit.
-    static func config(_ o: BlurOptions, clipFps: Int, own: String? = nil) -> String {
-        // Without B-frames, which the Windows app's reader doesn't know.
-        let fixed = ["timescale: false", "preview: false", "advanced: true", "video container: mp4", "custom ffmpeg filters: -c:v libx264 -preset veryfast -crf 10 -bf 0", "debug: false"]
-        let keys = Set(fixed.map { $0.prefix { $0 != ":" } })
-        // 45 is a blur amount of 1.6.
-        // Settings below "advanced: false" don't count in blur either.
-        let look = own?.components(separatedBy: "advanced: false")[0].split(whereSeparator: \.isNewline).filter { !keys.contains($0.prefix { $0 != ":" }) && !$0.hasPrefix("[") }.map(String.init) ?? [
-            "blur: true", String(format: "blur amount: %.2f", locale: Locale(identifier: "en_US_POSIX"), Double(o.strength) / 45 * 1.6),
-            "blur output fps: \(o.fps > 0 ? min(o.fps, clipFps) : clipFps)", "blur weighting: gaussian_sym",
-            "interpolate: true", "interpolated fps: \(max(1200, clipFps * 5))", "interpolation method: svp",
-            "deduplicate: true", "deduplicate method: svp",
-        ]
-        return (["[blur v2.45]"] + look + fixed).joined(separator: "\n") + "\n"
+    /// What's written for blur to follow.
+    static func config(_ o: BlurOptions, clipFps: Int) -> String {
+        [
+            "[blur v2.45]", "blur: true", String(format: "blur amount: %.2f", locale: Locale(identifier: "en_US_POSIX"), o.amount),
+            "blur output fps: \(o.fps > 0 ? min(o.fps, clipFps) : clipFps)", "blur weighting: \(o.style)",
+            "interpolate: true", "interpolated fps: \(max(o.smoothness, clipFps))", "interpolation method: svp",
+            "deduplicate: true", "deduplicate method: svp", "timescale: false", "preview: false", "advanced: true", "video container: mp4",
+            // Without B-frames, which the Windows app's reader doesn't know.
+            "custom ffmpeg filters: -c:v libx264 -preset veryfast -crf 10 -bf 0", "debug: false",
+        ].joined(separator: "\n") + "\n"
     }
 
     private static let lock = NSLock()
@@ -122,7 +142,7 @@ enum F0eBlur {
             "-nostdin", "-loglevel", "error", "-ss", String(range.start.seconds), "-t", String(range.duration.seconds), "-i", source.path,
             "-map", "0:v:0", "-vf", "fps=\(fps):start_time=0", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", part.path,
         ], home: work)
-        try Self.config(options, clipFps: fps, own: options.ownSettings ? String(contentsOf: ownSettings, encoding: .utf8) : nil).write(to: config, atomically: true, encoding: .utf8)
+        try Self.config(options, clipFps: fps).write(to: config, atomically: true, encoding: .utf8)
         try await run(program, ["-i", part.path, "-o", blurred.path, "-c", config.path], home: work, progress: progress)
         guard fm.fileExists(atPath: blurred.path) else { throw RewindError("blur couldn't do this clip. Try a shorter part.") }
         try await use(blurred)
@@ -184,17 +204,28 @@ enum F0eBlur {
     }
 }
 
-/// Downloading f0e blur, for the settings page.
+/// Downloading and updating f0e blur, for the settings page and Trim.
 @MainActor
 final class BlurDownload: ObservableObject {
     static let shared = BlurDownload()
-    @Published private(set) var installed = F0eBlur.isInstalled
+    @Published private(set) var version = F0eBlur.version
     @Published private(set) var busy = false
-    @Published private(set) var found = false
+    /// A newer version than the one downloaded.
+    @Published private(set) var update: BlurRelease?
+    var installed: Bool { version != nil }
+    static let size = ByteCountFormatter.string(fromByteCount: BlurRelease.known.mac.reduce(0) { $0 + $1.size }, countStyle: .file)
 
-    func look() {
-        guard !installed else { return }
-        Task { found = await Task.detached { F0eBlur.ownApp() != nil }.value }
+    /// Part of Rewind's own update check. `tell`: with a notice too.
+    func checkForUpdate(tell: Bool) async {
+        guard let version, !busy else { return }
+        do {
+            let newest = try await BlurRelease.newest()
+            update = Updater.isNewer(newest.version, than: version) ? newest : nil
+            guard tell, update != nil else { return }
+            Toast.show("f0e blur \(newest.version) is available", "Click to update the add-on.", icon: "arrow.down.circle.fill", tint: Theme.accent, duration: 12, closable: true) {
+                BlurDownload.shared.install()
+            }
+        } catch { Log.error("add-on update check", error) }
     }
 
     func install() {
@@ -202,16 +233,19 @@ final class BlurDownload: ObservableObject {
         busy = true
         Task {
             do {
-                try await F0eBlur.install()
-                Toast.show("f0e blur is ready", "Trim a clip and turn on Motion blur.", icon: "checkmark.circle.fill", tint: Theme.accent)
+                var release = BlurRelease.known
+                do { release = try await .newest() } catch { Log.error("list of add-ons, using the version Rewind knows", error) }
+                try await F0eBlur.install(release)
+                update = nil
+                Toast.show("f0e blur \(release.version) is ready", "Trim a clip and turn on Motion blur.", icon: "checkmark.circle.fill", tint: Theme.accent)
             } catch { Toast.error("Couldn't get f0e blur", error) }
-            installed = F0eBlur.isInstalled
+            version = F0eBlur.version
             busy = false
         }
     }
 
     func remove() {
-        do { try F0eBlur.remove() } catch { Toast.error("Couldn't remove f0e blur", error) }
-        installed = F0eBlur.isInstalled
+        do { try F0eBlur.remove(); update = nil } catch { Toast.error("Couldn't remove f0e blur", error) }
+        version = F0eBlur.version
     }
 }

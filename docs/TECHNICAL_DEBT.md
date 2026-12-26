@@ -96,6 +96,11 @@ Known problems and limits. Add to this when you leave something behind, and move
 - **What:** they were built on a Mac. Only the rules that need no Windows were tested there; the Mac app's f0e blur, which follows the same steps, was tried with real clips.
 - **Fix:** before the next release, install both from Settings → Add-ons and trim a clip with blur.
 
+### The list of add-ons isn't signed
+- **Where:** `BlurRelease` in `Blur.swift` and `Blur.cs`
+- **What:** Rewind's own updates have to be signed with its certificate, but `addons.json` isn't. Someone who took over the GitHub account could offer a changed blur.
+- **Fix:** sign the list with Rewind's certificate, before there are more add-ons.
+
 ## Low
 
 | Where | What | Fix, when it matters |

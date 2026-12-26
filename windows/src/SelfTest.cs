@@ -681,10 +681,17 @@ static class SelfTest
     /// f0e blur's settings, frame rates and progress. (The Mac self-test has the same examples.)
     static bool TestBlurRules()
     {
-        string plain = F0eBlur.Config(new(45, 60), 120), slow = F0eBlur.Config(new(90, 60), 30),
-               own = F0eBlur.Config(new(OwnSettings: true), 120, "[blur v2.45]\n\n- blur\nblur amount: 0.7\nquality: 30\ntimescale: true\ninput timescale: 2\nadvanced: false\n- advanced\ndeduplicate range: 9\n");
-        bool ok = plain.Contains("blur amount: 1.60\nblur output fps: 60\n") && plain.Contains("\ntimescale: false\n") && slow.Contains("blur amount: 3.20\nblur output fps: 30\n") &&
-                  own.Contains("blur amount: 0.7\n") && own.Contains("-crf 10 -bf 0\n") && !own.Contains("timescale: true") && !own.Contains("range: 9") &&
+        string plain = F0eBlur.Config(new(Fps: 60), 120), slow = F0eBlur.Config(new(0.7, 60, Style: "equal"), 30);
+        static string? Listed(string version, string place)
+        {
+            var file = $"{{\"url\":\"{place}a\",\"sha256\":\"00\",\"size\":1}}";
+            try { return BlurRelease.Newest($"{{\"blur\":{{\"version\":\"{version}\",\"mac\":[{file},{file}],\"windows\":[{file}]}}}}").Version; }
+            catch (RewindException) { return null; }
+        }
+        const string f0e = "https://github.com/f0e/blur/releases/download/";
+        bool ok = plain.Contains("blur amount: 1.60\nblur output fps: 60\nblur weighting: gaussian_sym\n") && plain.Contains("\ninterpolated fps: 1200\n") && plain.Contains("\ntimescale: false\n") &&
+                  slow.Contains("blur amount: 0.70\nblur output fps: 30\nblur weighting: equal\n") &&
+                  Listed("2.46", f0e) == "2.46" && Listed("2.44", f0e) == "2.45" && Listed("2.46", "https://example.com/") == null && Listed("2.46", f0e + "../") == null &&
                   F0eBlur.SteadyFps(new[] { 0, 1 / 60.0, 2 / 60.0, 1, 1 + 1 / 60.0, 1 + 2 / 60.0 }) == 60 && F0eBlur.SteadyFps(Array.Empty<double>()) == 60 &&
                   F0eBlur.Fraction("1.0% complete (1/60)\n28.3% complete (17/60, 0.31 fps)\n") == 28.3 / 100 && F0eBlur.Fraction("Finished") == null;
         Console.WriteLine($"{(ok ? "" : "FAIL ")}f0e blur's rules: {(ok ? "ok" : "wrong")}");

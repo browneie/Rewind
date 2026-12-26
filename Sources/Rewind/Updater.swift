@@ -57,9 +57,11 @@ final class Updater: ObservableObject {
                 guard let release, Self.isNewer(release.version, than: currentVersion) else {
                     state = .upToDate
                     if !userInitiated { Toast.release() }
+                    await BlurDownload.shared.checkForUpdate(tell: true)
                     return
                 }
                 state = .available(release)
+                Task { await BlurDownload.shared.checkForUpdate(tell: false) } // one notice at a time
                 if !userInitiated {
                     // Stays up for 90 s: click to update, ✕ (or ignore it) to skip. Settings → Updates still offers it later.
                     Toast.show("Rewind \(release.version) is available", "Click to update now · ✕ for later",

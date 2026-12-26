@@ -250,7 +250,7 @@ final class Settings: ObservableObject {
         static let inputs = "recordInputs", recap = "sessionRecap", phone = "phoneAccess", phoneKey = "phoneKey", games = "gameSettings"
         static let notesSeen = "whatsNewSeen"
         static let saveMP3 = "saveMP3", clipConverter = "clipConverter", saveGIF = "saveGIF", inputKeys = "inputKeys", inputPlace = "inputPlace"
-        static let blur = "blur", blurStrength = "blurStrength", blurFps = "blurFps", blurOwn = "blurOwnSettings"
+        static let blur = "blur", blurAmount = "blurAmount", blurFps = "blurFps", blurSmoothness = "blurSmoothness", blurStyle = "blurStyle"
     }
 
     @Published var displayID: UInt32 { didSet { d.set(Int(displayID), forKey: K.display) } }
@@ -314,8 +314,8 @@ final class Settings: ObservableObject {
     @Published var blur: Bool { didSet { d.set(blur, forKey: K.blur) } }
     @Published var blurOptions: BlurOptions {
         didSet {
-            d.set(blurOptions.strength, forKey: K.blurStrength)
-            d.set(blurOptions.fps, forKey: K.blurFps); d.set(blurOptions.ownSettings, forKey: K.blurOwn)
+            d.set(blurOptions.amount, forKey: K.blurAmount); d.set(blurOptions.fps, forKey: K.blurFps)
+            d.set(blurOptions.smoothness, forKey: K.blurSmoothness); d.set(blurOptions.style, forKey: K.blurStyle)
         }
     }
     /// Add-ons: the MP3 button, and what Trim saves as.
@@ -355,7 +355,7 @@ final class Settings: ObservableObject {
             K.resolution: 0, K.cursor: true, K.sysAudio: true, K.mic: false, K.mixMic: true,
             K.replay: 120, K.longReplayGB: 50, K.startReplay: true, K.cleanup: false, K.cleanupDays: 14,
             K.layout: OverlayLayout.panes.rawValue, K.accent: Int(Theme.defaultAccent), K.dim: 0.6, K.showHotkeys: true, K.playerSize: Theme.defaultPlayerSize, K.customMbps: 20, K.autoUpdate: true, K.shareLimit: 10, K.recap: true,
-            K.saveMP3: true, K.clipConverter: true, K.saveGIF: true, K.inputKeys: Int(InputKey.usual), K.blurStrength: BlurOptions().strength,
+            K.saveMP3: true, K.clipConverter: true, K.saveGIF: true, K.inputKeys: Int(InputKey.usual), K.blurAmount: BlurOptions().amount, K.blurSmoothness: BlurOptions().smoothness,
         ])
         displayID = UInt32(clamping: d.integer(forKey: K.display))
         captureAppID = d.string(forKey: K.appID) ?? ""
@@ -396,8 +396,9 @@ final class Settings: ObservableObject {
         inputKeys = UInt32(clamping: d.integer(forKey: K.inputKeys))
         inputPlace = InputPlace(rawValue: d.string(forKey: K.inputPlace) ?? "") ?? .bottomLeft
         blur = d.bool(forKey: K.blur)
-        blurOptions = BlurOptions(strength: min(max(d.integer(forKey: K.blurStrength), 1), 100),
-                                  fps: max(d.integer(forKey: K.blurFps), 0), ownSettings: d.bool(forKey: K.blurOwn))
+        blurOptions = BlurOptions(amount: min(max(d.double(forKey: K.blurAmount), BlurOptions.amounts.lowerBound), BlurOptions.amounts.upperBound),
+                                  fps: max(d.integer(forKey: K.blurFps), 0), smoothness: min(max(d.integer(forKey: K.blurSmoothness), 60), 4800),
+                                  style: d.string(forKey: K.blurStyle).flatMap { saved in BlurOptions.styles.first { $0.0 == saved }?.0 } ?? BlurOptions().style)
         phoneAccess = d.bool(forKey: K.phone)
         phoneKey = d.string(forKey: K.phoneKey) ?? ""
         gameSettings = d.data(forKey: K.games).flatMap { try? JSONDecoder().decode([String: GameSettings].self, from: $0) } ?? [:]
