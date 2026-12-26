@@ -25,7 +25,7 @@ They bring in `SharpGen.Runtime` and other Vortice packages. GitHub's advisory l
 
 | | For |
 |---|---|
-| Inno Setup 6 | the Windows installers |
+| Inno Setup 6.7 or later | the Windows installers |
 | `actions/checkout`, `actions/setup-dotnet` | GitHub's checks and Windows builds, locked to an exact commit |
 
 ## Services

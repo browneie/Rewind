@@ -5,6 +5,7 @@ What changed for users, newest first. Full notes are on the [releases page](http
 ## Unreleased
 
 - A new overlay layout, **Text**: plain words down the left over a soft blur, without dimming the game. Settings, your clips and the player open in the middle. Pick it in Settings → Overlay.
+- Windows: a new look for the installer, with everything on one page: tick **Start with Windows** or **Desktop shortcut** and click Install. It no longer asks for a folder.
 - Mac: with a headset that has a microphone, app sound tracks could hold the headset's microphone instead of the app, even with "Record microphone" off. Now they only ever hold the app.
 - Mac: app sound tracks no longer play too fast, or too early after the app was quiet for a moment. You'd hear it after picking sounds or volumes in Trim. Clips saved before this keep the problem, but their main sound is fine.
 

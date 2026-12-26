@@ -66,6 +66,11 @@ Known problems and limits. Add to this when you leave something behind, and move
 - **What:** on the Mac it was seen over Minecraft's title screen in a window. A click on the undimmed game should close the overlay; that wasn't tried, nor was a fullscreen game. The Windows one was written on a Mac: it compiles, but nobody has seen it on screen.
 - **Fix:** try both before the next release, and look at the pictures from `--render-ui` for Windows.
 
+### The new installer hasn't been built or run (Windows)
+- **Where:** `windows/installer/Rewind.iss`, `Assets/Setup.png`
+- **What:** it was written on a Mac, where Inno Setup doesn't run, and checked only against Inno Setup's documentation and source.
+- **Fix:** before the next release, build it on a Windows PC and try a first install with each option, an update from 2.7.0 inside Rewind (the startup entry and desktop shortcut should stay as they were), and an uninstall.
+
 ### Text's blur is a still picture (Windows)
 - **Where:** `Backdrop.cs` (marked `shortcut:`)
 - **What:** Windows can't blur only part of what's behind a transparent window, so the screen is pictured once, as the overlay opens. A game that keeps moving doesn't move in the blur. Switching to Text from inside the overlay shows a plain dark fade until it's next opened.
