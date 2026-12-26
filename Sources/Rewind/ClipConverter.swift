@@ -60,7 +60,7 @@ enum ClipConverter {
     /// `inputs`: keys and clicks to draw on the video.
     /// `picture`: a video of just `range`, starting at 0, to use instead of the clip's own (F0eBlur).
     static func convert(_ source: URL, range: CMTimeRange, format: ExportFormat, quality: Int, to dest: URL,
-                        bitrate: Int? = nil, audio: [Int]? = nil, inputs: InputOverlay? = nil, picture: URL? = nil, progress: @escaping @MainActor (Double) -> Void) async throws {
+                        bitrate: Int? = nil, audio: [Int]? = nil, inputs: InputOverlay? = nil, picture: URL? = nil, sound: URL? = nil, progress: @escaping @MainActor (Double) -> Void) async throws {
         guard let codec = format.codecType else { throw RewindError("Nothing to convert to.") }
         let asset = AVURLAsset(url: source)
         guard let own = try await asset.loadTracks(withMediaType: .video).first else {
@@ -70,7 +70,8 @@ enum ClipConverter {
         guard let vTrack = try await film?.loadTracks(withMediaType: .video).first ?? (film == nil ? own : nil) else {
             throw RewindError("The blurred clip has no video.")
         }
-        let allAudio = try await asset.loadTracks(withMediaType: .audio)
+        let heard = sound.map { AVURLAsset(url: $0) } ?? asset
+        let allAudio = try await heard.loadTracks(withMediaType: .audio)
         let aTracks = audio.map { keep in keep.compactMap { allAudio.indices.contains($0) ? allAudio[$0] : nil } } ?? allAudio
         let names = await SoundTracks.names(of: source)
         let kept = audio ?? Array(allAudio.indices)
@@ -96,7 +97,7 @@ enum ClipConverter {
         let tmp = dest.deletingLastPathComponent().appendingPathComponent(".converting-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: tmp) }
 
-        let reader = try AVAssetReader(asset: asset)
+        let reader = try AVAssetReader(asset: heard)
         reader.timeRange = range
         let filmReader = try film.map { try AVAssetReader(asset: $0) }
         let vReader = filmReader ?? reader

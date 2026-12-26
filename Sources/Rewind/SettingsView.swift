@@ -309,6 +309,36 @@ private struct NumberRow: View {
     private func clamp() { value = min(max(value, range.lowerBound), range.upperBound) }
 }
 
+/// Something typed in, kept when the field is left.
+private struct TextRow: View {
+    let title: String
+    let text: String
+    let keep: (String) -> Void
+    @State private var draft = ""
+    @FocusState private var typing: Bool
+    @Environment(\.settingsStyle) private var st
+
+    var body: some View {
+        SRow(title: title) {
+            TextField("", text: $draft)
+                .textFieldStyle(.plain).font(valueFont).foregroundStyle(st.text).focused($typing)
+                .padding(.horizontal, 10).padding(.vertical, 6).frame(width: 220)
+                .overlay(RoundedRectangle(cornerRadius: st.radius).strokeBorder(st.line))
+                .accessibilityLabel(title)
+                .onSubmit(done)
+                .onChange(of: typing) { if !typing { done() } }
+        }
+        .onAppear { draft = text }
+        .onChange(of: text) { draft = text }
+    }
+
+    /// What wasn't taken goes back to what it was.
+    private func done() {
+        if draft != text { keep(draft) }
+        DispatchQueue.main.async { draft = text }
+    }
+}
+
 private struct SliderRow: View {
     let title: String
     var hint: String? = nil
@@ -643,7 +673,7 @@ struct SettingsPageView: View {
 
     @ViewBuilder private var saving: some View {
         SRow(title: "Save to", hint: s.outputDirectory.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")) {
-            SButton(title: "Choose…") { chooseFolder(from: s.outputDirectory) { s.outputDirectory = $0 } }
+            SButton(title: "Choose…") { choose(from: s.outputDirectory) { s.outputDirectory = $0 } }
         }
         ToggleRow(title: "Back up favourites", hint: "Copies starred clips to another folder too, like a second drive or a synced one", isOn: Binding(
             get: { s.backupFavorites }, set: { on in s.backupFavorites = on; if on, s.backupFolder == nil { chooseBackup() } }))
@@ -680,24 +710,8 @@ struct SettingsPageView: View {
         })
     }
 
-    /// The folder picker is a normal window, which would open behind the overlay, so the overlay steps aside for it.
-    private func chooseFolder(from start: URL, then use: @escaping (URL) -> Void) {
-        OverlayController.shared.hide()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            let panel = NSOpenPanel()
-            panel.canChooseDirectories = true
-            panel.canChooseFiles = false
-            panel.canCreateDirectories = true
-            panel.directoryURL = start
-            panel.prompt = "Choose"
-            NSApp.activate(ignoringOtherApps: true)
-            if panel.runModal() == .OK, let url = panel.url { use(url) }
-            OverlayController.shared.showSettings(.saving)
-        }
-    }
-
     private func chooseBackup() {
-        chooseFolder(from: Settings.shared.backupFolder ?? Settings.shared.outputDirectory) { url in
+        choose(from: Settings.shared.backupFolder ?? Settings.shared.outputDirectory) { url in
             guard !Backup.isSame(url, Settings.shared.outputDirectory) else {
                 Toast.show("Pick another folder", "That's the folder your clips are in.", icon: "exclamationmark.triangle.fill", tint: .orange)
                 return
@@ -1012,21 +1026,94 @@ private struct BlurRows: View {
             if !download.installed {
                 SRow(title: "Download the add-on", hint: "\(BlurDownload.size), about 350 MB once unpacked. Blur needs it") { button("Download") }
             }
-            SliderRow(title: "Blur amount", hint: String(format: "%.1f", s.blurOptions.amount), value: $s.blurOptions.amount, range: BlurOptions.amounts)
-            ChoiceRow(title: "Frame rate", options: [(0, "Same as the clip"), (60, "60"), (30, "30")], selection: $s.blurOptions.fps)
-            ChoiceRow(title: "Smoothness", hint: "Frames blended each second. More takes longer", options: BlurOptions.smoothnesses, selection: $s.blurOptions.smoothness)
-            ChoiceRow(title: "Style", options: BlurOptions.styles, selection: $s.blurOptions.style)
             if let update = download.update {
                 SRow(title: "Update to f0e blur \(update.version)", hint: "You have \(download.version ?? "")") { button("Update") }
             } else if let version = download.version {
                 SRow(title: "f0e blur \(version)", hint: "Kept up to date with Rewind") { SButton(title: "Remove") { download.remove() }.disabled(download.busy) }
             }
-            Note(text: "Made with f0e blur (github.com/f0e/blur, GPL-3.0), a separate program that Rewind runs for you.")
+            ChoiceRow(title: "Preset", hint: "Trim lets you pick one for each clip", options: s.blurPresets.map { ($0.name, $0.name) }, selection: Binding { s.blurNow.name } set: { s.blurPreset = $0 })
+            SRow(title: "New preset") {
+                HStack(spacing: 6) {
+                    SButton(title: "Copy this one") { s.addBlurPreset(s.blurNow) }
+                    SButton(title: "Import a config…", action: importFile)
+                    SButton(title: "Paste a config", action: paste)
+                }
+            }
+            TextRow(title: "Name", text: s.blurNow.name) { name in
+                let name = name.trimmingCharacters(in: .whitespaces)
+                guard !name.isEmpty, name.count <= 30, name != s.blurNow.name else { return }
+                s.blurNow.name = s.freeBlurName(name)
+            }
+            ForEach(BlurOption.groups, id: \.title) { group in
+                ForEach(group.options.filter { $0.shown(s.blurNow) }) { BlurOptionRow(option: $0) }
+            }
+            SRow(title: "Delete this preset", hint: s.blurPresets.count == 1 ? "The last one stays" : nil) {
+                SButton(title: "Delete", destructive: true) {
+                    let name = s.blurNow.name
+                    s.blurPresets.removeAll { $0.name == name }
+                }
+                .disabled(s.blurPresets.count == 1).opacity(s.blurPresets.count == 1 ? 0.4 : 1)
+            }
+            Note(text: "Made with f0e blur (github.com/f0e/blur, GPL-3.0), a separate program that Rewind runs for you. The new clip's format and quality are the ones you pick in Trim.")
         }
+    }
+
+    private func importFile() {
+        let own = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("blur")
+        choose(folder: false, from: FileManager.default.fileExists(atPath: own.path) ? own : FileManager.default.homeDirectoryForCurrentUser, back: .addons) { url in
+            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 100_000, let text = try? String(contentsOf: url, encoding: .utf8) else { return add("", "") }
+            let name = url.deletingPathExtension().lastPathComponent
+            add(text, name.hasPrefix(".") ? "Imported" : String(name.prefix(30)))
+        }
+    }
+
+    private func paste() { add(NSPasteboard.general.string(forType: .string) ?? "", "Pasted") }
+
+    private func add(_ text: String, _ name: String) {
+        guard let (preset, left) = BlurPreset.read(text, name: name) else {
+            Toast.show("That isn't a blur config", "Use a .cfg file from f0e blur, or copy its text.", icon: "exclamationmark.triangle.fill", tint: .orange)
+            return
+        }
+        s.addBlurPreset(preset)
+        Toast.show("Added “\(s.blurNow.name)”", left.isEmpty ? "It's the preset Trim uses now." : "Left out: \(left.joined(separator: ", ")).", icon: "checkmark.circle.fill", tint: Theme.accent)
     }
 
     private func button(_ title: String) -> some View {
         SButton(title: download.busy ? "Downloading…" : title) { download.install() }.disabled(download.busy).opacity(download.busy ? 0.4 : 1)
+    }
+}
+
+private struct BlurOptionRow: View {
+    let option: BlurOption
+    @ObservedObject private var s = Settings.shared
+
+    private var value: Binding<String> { Binding { s.blurNow[option.key] } set: { s.blurNow[option.key] = $0 } }
+    private func number(_ read: @escaping (String) -> Double, _ write: @escaping (Double) -> String) -> Binding<Double> {
+        Binding { read(value.wrappedValue) } set: { value.wrappedValue = write($0) }
+    }
+    private func hint(_ shown: String) -> String { option.hint.isEmpty ? shown : "\(shown) · \(option.hint)" }
+
+    var body: some View {
+        switch option.kind {
+        case .toggle:
+            ToggleRow(title: option.title, hint: option.hint, isOn: Binding { value.wrappedValue == "true" } set: { value.wrappedValue = $0 ? "true" : "false" })
+        case .choice(let options):
+            let all = options.contains(value.wrappedValue) ? options : options + [value.wrappedValue]
+            ChoiceRow(title: option.title, hint: option.hint, options: all.map { ($0, $0) }, selection: value)
+        case .text:
+            TextRow(title: option.title, text: value.wrappedValue) { value.wrappedValue = $0 }
+        case .slider(let range, let step):
+            SliderRow(title: option.title, hint: hint(option.key == "blur output fps" && value.wrappedValue == "0" ? "Same as the clip" : value.wrappedValue),
+                      value: number({ Double($0) ?? 0 }, { BlurOption.number(($0 / step).rounded() * step) }), range: range)
+        case .rate:
+            let times = value.wrappedValue.hasSuffix("x")
+            ToggleRow(title: "\(option.title): scale the clip's fps", isOn: Binding { times } set: { value.wrappedValue = $0 ? "5x" : option.initial })
+            if times {
+                SliderRow(title: option.title, hint: hint(value.wrappedValue), value: number({ Double($0.dropLast()) ?? 1 }, { BlurOption.number(($0 * 10).rounded() / 10) + "x" }), range: 1...10)
+            } else {
+                SliderRow(title: option.title, hint: hint(value.wrappedValue), value: number({ Double($0) ?? 60 }, { String(Int(($0 / 10).rounded()) * 10) }), range: 60...6000)
+            }
+        }
     }
 }
 
@@ -1089,5 +1176,23 @@ private struct PhoneRows: View {
         } else {
             Note(text: server.problem ?? "Starting…")
         }
+    }
+}
+
+/// The file picker is a normal window, which would open behind the overlay, so the overlay steps aside for it.
+@MainActor
+private func choose(folder: Bool = true, from start: URL, back page: SettingsPage = .saving, then use: @escaping (URL) -> Void) {
+    OverlayController.shared.hide()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = folder
+        panel.canChooseFiles = !folder
+        panel.canCreateDirectories = folder
+        panel.showsHiddenFiles = !folder // blur's own config is one
+        panel.directoryURL = start
+        panel.prompt = "Choose"
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url { use(url) }
+        OverlayController.shared.showSettings(page)
     }
 }

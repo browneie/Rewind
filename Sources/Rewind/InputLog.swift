@@ -132,6 +132,9 @@ struct InputTrack: Equatable {
         }.joined(separator: ",")
     }
 
+    /// The same keys for a part that starts at `from` and plays `speed` times as fast.
+    func paced(from: Double, speed: Double) -> InputTrack { InputTrack(changes.map { Change(t: ($0.t - from) / speed, mask: $0.mask) }) }
+
     func mask(at t: Double) -> UInt32 {
         var lo = 0, hi = changes.count // the last change at or before t
         while lo < hi { let m = (lo + hi) / 2; if changes[m].t <= t + 0.0005 { lo = m + 1 } else { hi = m } }

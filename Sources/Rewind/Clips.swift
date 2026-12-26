@@ -516,7 +516,7 @@ final class ClipPreview: ObservableObject {
         let choice = soundChoice, names = soundNames, volumes = soundVolumes
         if format == .gif { saveGIF(source, range: range); return }
         let keys = drawInputs ? inputs.map { InputOverlay(track: $0, keys: Settings.shared.inputKeys, place: Settings.shared.inputPlace) } : nil
-        let blur = addBlur && Settings.shared.blur && BlurDownload.shared.installed ? Settings.shared.blurOptions : nil
+        let blur = addBlur && Settings.shared.blur && BlurDownload.shared.installed ? Settings.shared.blurNow : nil
         if keys != nil || blur != nil {
             Task {
                 // Changing the picture means re-encoding: "Original" keeps the clip's own format and bitrate.
@@ -583,7 +583,7 @@ enum ClipTrimmer {
 extension ClipPreview {
     /// Re-encodes the trimmed range (or the whole clip, if the handles weren't moved) into a new file.
     fileprivate func convert(_ source: ClipItem, range: CMTimeRange, format: ExportFormat, sound: [Int]?, names: [String], volumes: [Int: Int],
-                             inputs: InputOverlay? = nil, blur: BlurOptions? = nil, original: Bool = false) {
+                             inputs: InputOverlay? = nil, blur: BlurPreset? = nil, original: Bool = false) {
         isSavingTrim = true
         convertProgress = 0
         converting = blur != nil ? "Blurring" : inputs != nil ? "Drawing your keys" : "Converting to \(format.label)"
@@ -594,19 +594,24 @@ extension ClipPreview {
             let dest = ClipTrimmer.outputURL(for: source.url, label: ((whole ? [] : ["trimmed"]) + (original ? [] : [format.label])
                 + (inputs != nil ? ["keys"] : []) + (blur != nil ? ["blur"] : [])).joined(separator: ", "))
             do {
-                let convert = { (from: URL, picture: URL?, done: Double) in
-                    try await ClipConverter.convert(from, range: range, format: format, quality: quality, to: dest, inputs: inputs, picture: picture) { p in
+                let speed = blur?.speed ?? 1
+                // At another speed the new clip is its own length, so everything counts from its start.
+                let part = speed == 1 ? range : CMTimeRange(start: .zero, duration: CMTime(seconds: range.duration.seconds / speed, preferredTimescale: 60000))
+                let keys = speed == 1 ? inputs : inputs.map { InputOverlay(track: $0.track.paced(from: range.start.seconds, speed: speed), keys: $0.keys, place: $0.place) }
+                let convert = { (from: URL, picture: URL?, sound: URL?, done: Double) in
+                    try await ClipConverter.convert(from, range: part, format: format, quality: quality, to: dest, inputs: keys, picture: picture, sound: sound) { p in
                         ClipPreview.shared.convertProgress = done + p * (1 - done)
                     }
                 }
                 let run = { (from: URL) in
-                    guard let blur else { return try await convert(from, nil, 0) }
-                    try await F0eBlur.render(source.url, range: range, options: blur, progress: { ClipPreview.shared.convertProgress = $0 * 0.9 }) {
-                        try await convert(from, $0, 0.9)
+                    guard let blur else { return try await convert(from, nil, nil, 0) }
+                    try await F0eBlur.render(source.url, range: range, preset: blur, heard: from, progress: { ClipPreview.shared.convertProgress = $0 * 0.9 }) {
+                        try await convert(from, $0, $1, 0.9)
                     }
                 }
                 if let sound { try await Self.withSound(sound, names: names, volumes: volumes, of: source.url, run) } else { try await run(source.url) }
-                ClipTags.copy(from: source.url, to: dest, range: range.start.seconds...range.end.seconds, inputs: inputs == nil)
+                ClipTags.copy(from: source.url, to: dest, range: range.start.seconds...range.end.seconds, inputs: inputs == nil && speed == 1)
+                if speed != 1 { ClipTags.set(dest, .marks, nil) } // their times are off now
                 isSavingTrim = false
                 convertProgress = nil
                 ClipLibrary.shared.refresh()
@@ -970,22 +975,14 @@ struct SaveAsRow: View {
             Text("Blur").font(Theme.font(10.5, .semibold)).foregroundStyle(.secondary).frame(width: labelWidth, alignment: .leading)
             if blurAddon.installed {
                 pill("Motion blur", on: preview.addBlur) { preview.addBlur.toggle() }.help("Blurs what moves in the saved clip")
-                if preview.addBlur {
-                    Slider(value: $settings.blurOptions.amount, in: BlurOptions.amounts)
-                        .tint(Theme.accent).controlSize(.small).frame(maxWidth: Theme.s(130)).accessibilityLabel("Blur amount")
-                    Text(String(format: "%.1f", settings.blurOptions.amount)).font(Theme.font(10.5, .semibold)).monospacedDigit()
-                }
             } else {
                 pill(blurAddon.busy ? "Downloading…" : "Download the blur add-on (\(BlurDownload.size))", on: false) { blurAddon.install() }.disabled(blurAddon.busy)
             }
         }
         if preview.addBlur, blurAddon.installed {
             FlowLayout(spacing: Theme.s(4)) {
-                ForEach([(0, "Same fps"), (60, "60 fps"), (30, "30 fps")], id: \.0) { fps, name in
-                    pill(name, on: settings.blurOptions.fps == fps) { settings.blurOptions.fps = fps }
-                }
-                ForEach(BlurOptions.styles, id: \.0) { style, name in
-                    pill(name, on: settings.blurOptions.style == style) { settings.blurOptions.style = style }
+                ForEach(settings.blurPresets, id: \.name) { preset in
+                    pill(preset.name, on: settings.blurNow.name == preset.name) { settings.blurPreset = preset.name }
                 }
             }
             .padding(.leading, labelWidth + Theme.s(8))

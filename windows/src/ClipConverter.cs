@@ -46,11 +46,18 @@ static class ClipConverter
 
     public static Task<double> ConvertAsync(string source, double start, double end, ExportFormat format, int quality, string dest,
                                             Action<double> progress, int[]? audio = null, IReadOnlyDictionary<int, int>? volumes = null,
-                                            InputOverlay? inputs = null, BlurOptions? blur = null) => Task.Run(() =>
+                                            InputOverlay? inputs = null, BlurPreset? blur = null) => Task.Run(() =>
     {
+        if (blur != null && blur.Speed != 1)
+        {
+            // The new clip is its own length, so everything counts from its start.
+            var keys = inputs == null ? null : inputs with { Track = inputs.Track.Paced(start, blur.Speed) };
+            return F0eBlur.Render(source, start, end, blur, p => progress(p * 0.9), (picture, sound) =>
+                Convert(source, 0, (end - start) / blur.Speed, format, quality, dest, p => progress(0.9 + p * 0.1), audio: audio, volumes: volumes, inputs: keys, picture: picture, sound: sound));
+        }
         double Run(string? picture, double done) => Convert(source, start, end, format, quality, dest, p => progress(done + p * (1 - done)),
                                                             audio: audio, volumes: volumes, inputs: inputs, picture: picture);
-        return blur == null ? Run(null, 0) : F0eBlur.Render(source, start, end, blur, p => progress(p * 0.9), picture => Run(picture, 0.9));
+        return blur == null ? Run(null, 0) : F0eBlur.Render(source, start, end, blur, p => progress(p * 0.9), (picture, _) => Run(picture, 0.9));
     });
 
     /// `start` and `end` are in seconds of the clip as it's shown (edit lists applied). Returns the new length.
@@ -59,10 +66,10 @@ static class ClipConverter
     /// (for fitting a size limit, see ClipSharer).
     /// `audio`: which sound tracks to keep, as from ClipAudio.Choose (null keeps them all).
     /// `inputs`: keys and clicks to draw on the video.
-    /// `picture`: a video of just `start` to `end`, starting at 0, to use instead of the clip's own (F0eBlur).
+    /// `picture`: a video of just `start` to `end`, starting at 0, to use instead of the clip's own (F0eBlur). `sound`: the same for its sounds.
     public static double Convert(string source, double start, double end, ExportFormat format, int quality, string dest,
                                  Action<double> progress, int? bitrate = null, int[]? audio = null,
-                                 IReadOnlyDictionary<int, int>? volumes = null, InputOverlay? inputs = null, string? picture = null)
+                                 IReadOnlyDictionary<int, int>? volumes = null, InputOverlay? inputs = null, string? picture = null, string? sound = null)
     {
         var codec = format.Codec() ?? throw new RewindException("Nothing to convert to.");
         var r = Mp4Reader.Open(source);
@@ -135,7 +142,7 @@ static class ClipConverter
                 frames.Sort((a, b) => a.Pts.CompareTo(b.Pts));
                 if (!frames[0].Key) throw new RewindException("The new file doesn't start on a keyframe.");
 
-                using var src = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var src = new FileStream(sound ?? source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                 byte[] ReadAt(Stream s, long off, int size)
                 {
                     var buf = new byte[size];
@@ -151,7 +158,7 @@ static class ClipConverter
                     var (off, size) = (fr.Offset, fr.Size);
                     samples.Add((Clock.Seconds(fr.Pts), vt, size, Ticks.ToVideo(fr.Pts), fr.Key, () => ReadAt(spillFs, off, size)));
                 }
-                foreach (var a in ClipAudio.Pick(source, r, audio, end + 0.1, volumes))
+                foreach (var a in ClipAudio.Pick(sound ?? source, sound == null ? r : Mp4Reader.Open(sound), audio, end + 0.1, volumes))
                 {
                     if (a.Count == 0 || a.AudioConfig == null) continue;
                     // Starts at the packet nearest the first frame; an edit list lines it up exactly.

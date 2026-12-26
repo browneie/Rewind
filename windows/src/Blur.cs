@@ -7,14 +7,6 @@ using Microsoft.Win32;
 
 namespace Rewind;
 
-/// Settings → Add-ons → Motion blur, as f0e blur's own "blur amount", "blur output fps" (0: the clip's own), "interpolated fps"
-/// and "blur weighting".
-sealed record BlurOptions(double Amount = 1.6, int Fps = 0, int Smoothness = 1200, string Style = "gaussian_sym")
-{
-    public const double Most = 4;
-    public static readonly (string Label, string Value)[] Styles = { ("Soft", "gaussian_sym"), ("Even", "equal"), ("Pyramid", "pyramid"), ("Vegas", "vegas") };
-}
-
 /// One version of f0e blur: where its installer is and what it has to be.
 sealed record BlurRelease(string Version, BlurRelease.File[] Windows)
 {
@@ -103,17 +95,6 @@ static class F0eBlur
         finally { Remove(work); }
     }
 
-    /// What's written for blur to follow.
-    public static string Config(BlurOptions o, int clipFps) => string.Join("\n", new[]
-    {
-        "[blur v2.45]", "blur: true", string.Create(CultureInfo.InvariantCulture, $"blur amount: {o.Amount:F2}"),
-        $"blur output fps: {(o.Fps > 0 ? Math.Min(o.Fps, clipFps) : clipFps)}", $"blur weighting: {o.Style}",
-        "interpolate: true", $"interpolated fps: {Math.Max(o.Smoothness, clipFps)}", "interpolation method: svp",
-        "deduplicate: true", "deduplicate method: svp", "timescale: false", "preview: false", "advanced: true", "video container: mp4",
-        // Without B-frames, which Rewind's own reader doesn't know.
-        "custom ffmpeg filters: -c:v libx264 -preset veryfast -crf 10 -bf 0", "debug: false",
-    }) + "\n";
-
     /// The rate frames come at while the picture moves: the usual gap between two.
     public static int SteadyFps(IEnumerable<double> times)
     {
@@ -132,11 +113,13 @@ static class F0eBlur
         return double.TryParse(text[start..end], NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v / 100 : null;
     }
 
-    /// Blurs `start` to `end` of a clip and gives `use` a silent video of it that starts at 0.
-    public static T Render<T>(string source, double start, double end, BlurOptions o, Action<double> progress, Func<string, T> use)
+    /// Blurs `start` to `end` of a clip and gives `use` a silent video of it that starts at 0. When the preset
+    /// changes the speed, it also gets the clip's sounds at that speed.
+    public static T Render<T>(string source, double start, double end, BlurPreset preset, Action<double> progress, Func<string, string?, T> use)
     {
         var dir = Folder() ?? throw new RewindException("f0e blur isn't installed. Get it in Settings, Add-ons.");
-        var v = Mp4Reader.Open(source).Video ?? throw new RewindException("This clip has no video.");
+        var clip = Mp4Reader.Open(source);
+        var v = clip.Video ?? throw new RewindException("This clip has no video.");
         int fps = SteadyFps(Enumerable.Range(0, Math.Min(v.Count, 2000)).Select(v.Presented));
         var work = Directory.CreateTempSubdirectory("Rewind-blur-").FullName;
         try
@@ -144,12 +127,19 @@ static class F0eBlur
             string part = Path.Combine(work, "part.mp4"), config = Path.Combine(work, "blur.cfg"), blurred = Path.Combine(work, "blurred.mp4");
             string N(double x) => x.ToString("F4", CultureInfo.InvariantCulture);
             // Rewind's clips only have frames when something moved. blur counts on a steady rate, or it would play too fast.
-            Run(Ffmpeg(dir), new[] { "-nostdin", "-loglevel", "error", "-ss", N(start), "-t", N(end - start), "-i", source, "-map", "0:v:0",
-                                     "-vf", $"fps={fps}:start_time=0", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", part });
-            File.WriteAllText(config, Config(o, fps));
+            string rate = N(fps * preset.Speed);
+            bool paced = preset.Speed != 1;
+            var cut = new[] { "-nostdin", "-loglevel", "error", "-ss", N(start), "-t", N(end - start), "-i", source };
+            Run(Ffmpeg(dir), cut.Concat(new[] { "-map", "0:v:0", "-vf", $"fps={fps}:start_time=0" + (paced ? $",setpts=N/({rate}*TB)" : "") })
+                                .Concat(paced ? new[] { "-r", rate } : Array.Empty<string>())
+                                // The last frame may have stayed on screen past the end.
+                                .Concat(new[] { "-t", N((end - start) / preset.Speed), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", part }).ToArray());
+            string? sound = paced && clip.AudioTracks.Any() ? Path.Combine(work, "sound.mp4") : null;
+            if (sound != null) Run(Ffmpeg(dir), cut.Concat(new[] { "-map", "0:a", "-af", preset.SoundFilter(), "-c:a", "aac", "-b:a", "256k", sound }).ToArray());
+            File.WriteAllText(config, preset.Config(fps));
             Run(Path.Combine(dir, "blur-cli.exe"), new[] { "-i", part, "-o", blurred, "-c", config }, progress);
             if (!File.Exists(blurred)) throw new RewindException("blur couldn't do this clip. Try a shorter part.");
-            return use(blurred);
+            return use(blurred, sound);
         }
         finally { Remove(work); }
     }

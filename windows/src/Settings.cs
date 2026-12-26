@@ -307,7 +307,8 @@ sealed class Settings : INotifyPropertyChanged
         public InputKeys InputKeys { get; set; } = InputLabels.Usual;
         public InputPlace InputPlace { get; set; }
         public bool Blur { get; set; }
-        public BlurOptions BlurOptions { get; set; } = new();
+        public List<BlurPreset> BlurPresets { get; set; } = Rewind.BlurPreset.Usual();
+        public string BlurPreset { get; set; } = "";
         public string BlurVersion { get; set; } = BlurRelease.Known.Version;
         public bool PhoneAccess { get; set; }
         public string PhoneKey { get; set; } = "";
@@ -352,6 +353,9 @@ sealed class Settings : INotifyPropertyChanged
         x.AppPrefixes ??= new();
         x.PhoneKey ??= "";
         x.Games ??= new();
+        x.BlurPresets = x.BlurPresets?.Where(p => p is { Name.Length: > 0, Values: not null }).ToList() ?? new();
+        if (x.BlurPresets.Count == 0) x.BlurPresets = Rewind.BlurPreset.Usual();
+        x.BlurPreset ??= "";
         foreach (var bad in x.Games.Where(g => g.Value == null).Select(g => g.Key).ToList()) x.Games.Remove(bad);
         x.CleanupDays = Math.Max(1, x.CleanupDays);
         x.ShareLimitMB = Math.Clamp(x.ShareLimitMB, 0, MaxShareLimitMB);
@@ -445,7 +449,33 @@ sealed class Settings : INotifyPropertyChanged
     public InputPlace InputPlace { get => d.InputPlace; set => Set(d.InputPlace, value, v => d.InputPlace = v); }
     /// Motion blur in Trim.
     public bool Blur { get => d.Blur; set => Set(d.Blur, value, v => d.Blur = v); }
-    public BlurOptions BlurOptions { get => d.BlurOptions; set => Set(d.BlurOptions, value, v => d.BlurOptions = v); }
+    /// Never empty.
+    public IReadOnlyList<BlurPreset> BlurPresets => d.BlurPresets;
+    public BlurPreset BlurNow => d.BlurPresets.FirstOrDefault(p => p.Name == d.BlurPreset) ?? d.BlurPresets[0];
+    public void PickBlur(string name) => Set(d.BlurPreset, name, v => d.BlurPreset = v);
+    /// Changes the preset that's picked; null removes it, unless it's the last.
+    public void SetBlur(BlurPreset? to)
+    {
+        int i = d.BlurPresets.IndexOf(BlurNow);
+        if (to != null) { d.BlurPresets[i] = to; d.BlurPreset = to.Name; }
+        else if (d.BlurPresets.Count > 1) d.BlurPresets.RemoveAt(i);
+        Save();
+        Changed?.Invoke();
+    }
+    /// Adds a preset under its name, or "name 2" when that's taken, and picks it.
+    public void AddBlur(BlurPreset p)
+    {
+        d.BlurPresets.Add(p with { Name = FreeBlurName(p.Name) });
+        d.BlurPreset = d.BlurPresets[^1].Name;
+        Save();
+        Changed?.Invoke();
+    }
+    public string FreeBlurName(string name)
+    {
+        var free = name;
+        for (int n = 2; d.BlurPresets.Any(p => p.Name == free); n++) free = $"{name} {n}";
+        return free;
+    }
     /// The version of f0e blur that Rewind installed.
     public string BlurVersion { get => d.BlurVersion; set => Set(d.BlurVersion, value, v => d.BlurVersion = v); }
     /// Offer a game's new clips for review when it closes.

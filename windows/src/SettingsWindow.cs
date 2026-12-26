@@ -529,6 +529,7 @@ sealed class SettingsContent : StackPanel
             capturingRow,
         }, Footer("Settings are kept in %APPDATA%\\Rewind."));
 
+        BuildRecordersSection();
         BuildUpdatesSection();
 
         var uninstall = new Button { Content = "Uninstall Rewind…", HorizontalAlignment = HorizontalAlignment.Left };
@@ -635,17 +636,22 @@ sealed class SettingsContent : StackPanel
             await Installing("f0e blur", F0eBlur.Install, "Trim a clip and turn on Motion blur.");
         };
         var getLabel = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
-        var value = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Width = 28, TextAlignment = TextAlignment.Right };
-        var slider = new Slider { Minimum = 0.1, Maximum = BlurOptions.Most, Width = 180, Value = s.BlurOptions.Amount, SmallChange = 0.1, LargeChange = 0.5 };
-        slider.ValueChanged += (_, _) => { if (!building) s.BlurOptions = s.BlurOptions with { Amount = Math.Round(slider.Value, 1) }; };
-        var amount = new StackPanel { Orientation = Orientation.Horizontal };
-        amount.Children.Add(slider);
-        amount.Children.Add(value);
+        // Rebuilt when another preset is picked, or when a switch shows or hides others.
+        var options = new StackPanel();
+        BlurPreset? shown = null;
+        void Fill()
+        {
+            bool was = building;
+            building = true;
+            options.Children.Clear();
+            shown = s.BlurNow;
+            foreach (var row in BlurRows(() => Dispatcher.BeginInvoke(Fill))) options.Children.Add(row);
+            building = was;
+        }
         refreshers.Add(() =>
         {
             have = F0eBlur.Installed;
-            value.Text = s.BlurOptions.Amount.ToString("F1");
-            if (Math.Abs(slider.Value - s.BlurOptions.Amount) > 0.06) slider.Value = s.BlurOptions.Amount; // changed in Trim
+            if (s.Blur && shown?.Name != s.BlurNow.Name) Fill();
             getLabel.Text = !have ? "Blur needs f0e blur" : F0eBlur.Update is { } u ? $"f0e blur {u.Version} is out" : "f0e blur is ready";
             get.Content = installing == "f0e blur" ? "Installing…" : have ? "Update…" : "Install…";
             get.IsEnabled = installing == null;
@@ -656,11 +662,149 @@ sealed class SettingsContent : StackPanel
         {
             Toggle("Motion blur (in Trim)", s.Blur, v => { s.Blur = v; Refresh(); }),
             OnlyIf(On, Row(getLabel, get)),
-            OnlyIf(On, Row("Blur amount", amount)),
-            OnlyIf(On, Row("Frame rate", Combo(new[] { ("Same as the clip", 0), ("60 fps", 60), ("30 fps", 30) }, s.BlurOptions.Fps, v => s.BlurOptions = s.BlurOptions with { Fps = v }))),
-            OnlyIf(On, Row("Smoothness (more takes longer)", Combo(new[] { 600, 1200, 2400 }.Select(n => ($"{n} frames a second", n)), s.BlurOptions.Smoothness, v => s.BlurOptions = s.BlurOptions with { Smoothness = v }))),
-            OnlyIf(On, Row("Style", Combo(BlurOptions.Styles, s.BlurOptions.Style, v => s.BlurOptions = s.BlurOptions with { Style = v }))),
-        }, Footer("Blurs what moves in a clip you trim, with f0e blur (github.com/f0e/blur), a separate program. Check for Updates looks for a newer one too."));
+            OnlyIf(On, options),
+        }, Footer("Blurs what moves in a clip you trim, with f0e blur (github.com/f0e/blur), a separate program. Check for Updates looks for a newer one too. The new clip's format and quality are the ones you pick in Trim."));
+    }
+
+    /// The presets, and every setting of the one that's picked. `again` shows them anew.
+    IEnumerable<FrameworkElement> BlurRows(Action again)
+    {
+        var now = s.BlurNow;
+        yield return Row("Preset (Trim lets you pick one for each clip)", Combo(s.BlurPresets.Select(p => (p.Name, p.Name)), now.Name, v => { s.PickBlur(v); again(); }));
+
+        var add = new StackPanel { Orientation = Orientation.Horizontal };
+        void Button(string label, Action click)
+        {
+            var b = new Button { Content = label, Margin = new Thickness(6, 0, 0, 0) };
+            b.Click += (_, _) => { click(); again(); };
+            add.Children.Add(b);
+        }
+        void Import(string text, string name)
+        {
+            if (BlurPreset.Read(text, name) is not var (preset, left))
+            {
+                Toast.Show("That isn't a blur config", "Use a .cfg file from f0e blur, or copy its text.", Sym.Warning, Theme.Orange);
+                return;
+            }
+            s.AddBlur(preset);
+            Toast.Show($"Added “{s.BlurNow.Name}”", left.Count == 0 ? "It's the preset Trim uses now." : $"Left out: {string.Join(", ", left)}.", Sym.Check, Theme.Accent);
+        }
+        Button("Copy this one", () => s.AddBlur(s.BlurNow));
+        Button("Import a config…", () =>
+        {
+            var own = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "blur");
+            var dlg = new OpenFileDialog { Title = "Choose a blur config", Filter = "blur configs (*.cfg)|*.cfg|All files|*.*", InitialDirectory = Directory.Exists(own) ? own : "" };
+            if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;
+            var name = Path.GetFileNameWithoutExtension(dlg.FileName);
+            try { Import(new FileInfo(dlg.FileName).Length < 100_000 ? File.ReadAllText(dlg.FileName) : "", name.Length == 0 || name[0] == '.' ? "Imported" : name[..Math.Min(name.Length, 30)]); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Toast.Error("Couldn't read that file", e); }
+        });
+        Button("Paste a config", () =>
+        {
+            try { Import(Clipboard.GetText(), "Pasted"); }
+            catch (System.Runtime.InteropServices.ExternalException e) { Toast.Error("Couldn't read the clipboard", e); }
+        });
+        yield return Row("New preset", add);
+
+        FrameworkElement Typed(string label, string text, Action<string> keep)
+        {
+            var box = new TextBox { Width = 220, Text = text };
+            void Done() { if (box.Text == text) return; keep(box.Text); again(); }
+            box.LostKeyboardFocus += (_, _) => Done();
+            box.KeyDown += (_, e) => { if (e.Key == Key.Enter) Done(); };
+            return Row(label, box);
+        }
+        yield return Typed("Name", now.Name, text =>
+        {
+            text = text.Trim();
+            if (text.Length is > 0 and <= 30 && text != s.BlurNow.Name) s.SetBlur(s.BlurNow with { Name = s.FreeBlurName(text) });
+        });
+
+        foreach (var (title, options) in BlurOption.Groups)
+        {
+            yield return Pad(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold });
+            foreach (var o in options.Where(o => o.Shown?.Invoke(now) != false))
+            {
+                void Set(string v) => s.SetBlur(s.BlurNow.With(o.Key, v));
+                string value = now[o.Key], label = o.Title + (o.Hint.Length > 0 ? $" ({char.ToLowerInvariant(o.Hint[0])}{o.Hint[1..]})" : "");
+                FrameworkElement Slide(double min, double max, double at, Func<double, string> write)
+                {
+                    var text = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Width = 60, TextAlignment = TextAlignment.Right };
+                    void Show(string v) => text.Text = o.Key == "blur output fps" && v == "0" ? "as clip" : v;
+                    Show(value);
+                    var slider = new Slider { Minimum = min, Maximum = max, Width = 180, Value = at };
+                    slider.ValueChanged += (_, e) => { if (!building) { Set(write(e.NewValue)); Show(s.BlurNow[o.Key]); } };
+                    var both = new StackPanel { Orientation = Orientation.Horizontal };
+                    both.Children.Add(slider);
+                    both.Children.Add(text);
+                    return Row(label, both);
+                }
+                double Number(string v) => double.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : 0;
+                switch (o.Type)
+                {
+                    case BlurOption.Kind.Toggle:
+                        yield return Toggle(label, value == "true", on => { Set(on ? "true" : "false"); again(); });
+                        break;
+                    case BlurOption.Kind.Choice:
+                        yield return Row(label, Combo(o.Choices!.Append(value).Distinct().Select(c => (c, c)), value, v => { Set(v); again(); }));
+                        break;
+                    case BlurOption.Kind.Text:
+                        yield return Typed(label, value, Set);
+                        break;
+                    case BlurOption.Kind.Slider:
+                        yield return Slide(o.Min, o.Max, Number(value), v => BlurOption.Number(Math.Round(v / o.Step) * o.Step));
+                        break;
+                    default:
+                        bool times = value.EndsWith('x');
+                        yield return Toggle($"{o.Title}: scale the clip's fps", times, on => { Set(on ? "5x" : o.Initial); again(); });
+                        yield return times ? Slide(1, 10, Number(value[..^1]), v => BlurOption.Number(Math.Round(v, 1)) + "x")
+                            : Slide(60, 6000, Number(value), v => ((int)Math.Round(v / 10) * 10).ToString());
+                        break;
+                }
+            }
+        }
+        var delete = new Button { Content = "Delete", IsEnabled = s.BlurPresets.Count > 1 };
+        delete.Click += (_, _) => { s.SetBlur(null); again(); };
+        yield return Row("Delete this preset", delete);
+    }
+
+    /// Settings from the other recorders on this PC (Recorder).
+    void BuildRecordersSection()
+    {
+        if (!Has(current)) return;
+        var rows = Recorder.Find().Select(r =>
+        {
+            var import = new Button { Content = "Import…" };
+            import.Click += (_, _) => ImportFrom(r);
+            return Row(r.Name, import);
+        }).ToArray();
+        if (rows.Length == 0) return;
+        Section("Import from another recorder", rows, Footer("Copies what Rewind has too, like the replay length and shortcuts. You see what changes first, and the other program stays as it is."));
+    }
+
+    void ImportFrom(Recorder r)
+    {
+        var import = new System.Windows.Forms.TaskDialogButton("Import");
+        var withFolder = new System.Windows.Forms.TaskDialogButton("Import and use its folder");
+        var changes = r.Describe(s);
+        var page = new System.Windows.Forms.TaskDialogPage
+        {
+            Caption = "Rewind", Heading = $"Import from {r.Name}?",
+            Text = (changes.Length > 0 ? changes : "Only its folder for clips.") + (r.Folder != null ? $"\n\nIts folder for clips: {r.Folder}" : "") +
+                   (r.Hotkeys.Count > 0 ? "\n\nWhile both programs are open, a shortcut they share works in both, or only in the one that opened first." : ""),
+        };
+        if (changes.Length > 0) page.Buttons.Add(import);
+        if (r.Folder != null) page.Buttons.Add(withFolder);
+        page.Buttons.Add(System.Windows.Forms.TaskDialogButton.Cancel);
+        var picked = System.Windows.Forms.TaskDialog.ShowDialog(new WindowInteropHelper(Window.GetWindow(this)).Handle, page);
+        if (picked != import && picked != withFolder) return;
+        r.Apply(s, folder: picked == withFolder);
+        // Every page shows the new values.
+        root.Children.Clear();
+        refreshers.Clear();
+        Build();
+        Refresh();
+        Toast.Show($"Imported from {r.Name}", "You can change any of it in Settings.", Sym.Check, Theme.Accent);
     }
 
     /// Record keys and clicks: the switch, then which ones and where they're drawn.

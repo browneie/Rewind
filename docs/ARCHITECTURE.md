@@ -40,6 +40,8 @@ File names are the same in both apps unless shown.
 | | `MP3Encoder`, `MP3Tables` | the MP3 encoder, the same in both |
 | Sharing | `Share`, `DragOut`, `PhoneServer` | copying at a size limit, dragging out, the phone page |
 | Motion blur | `Blur` | running f0e's blur, a separate program, on the part you trim |
+| Blur presets | `BlurPreset` | f0e blur's settings, presets of them, reading and writing its config files |
+| Import from another recorder | `Recorders` (Windows) | reading the settings of OBS, NVIDIA, AMD and Game Bar |
 | Keys on clips | `InputLog` | noting keys while a game is in front, drawing them |
 | Overlay | `Overlay`, `Toast`, `Theme`, `ColorWheel`, `SessionRecap`, `WhatsNew`; Mac: `Layouts.swift`; Windows: `Backdrop` | the overlay, its five layouts, notices |
 | Upkeep | `Updater`, `Uninstaller`, `Log`, `Hotkeys` | |

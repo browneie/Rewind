@@ -25,6 +25,7 @@ static class SelfTest
         ok &= TestGif();
         ok &= TestFormats();
         ok &= TestBlurRules();
+        ok &= TestRecorders();
         ok &= TestHdr();
         ok &= TestBackdrop();
         ok &= TestWhatsNew();
@@ -681,7 +682,16 @@ static class SelfTest
     /// f0e blur's settings, frame rates and progress. (The Mac self-test has the same examples.)
     static bool TestBlurRules()
     {
-        string plain = F0eBlur.Config(new(Fps: 60), 120), slow = F0eBlur.Config(new(0.7, 60, Style: "equal"), 30);
+        string plain = BlurPreset.Usual()[0].Config(120);
+        var (own, left) = BlurPreset.Read("[blur v2.45]\n\n- blur\nblur: true\nblur amount: 0.7\nblur output fps: 60\nblur weighting: 1,2,1\ninterpolated fps: 5x\ncustom ffmpeg filters: -y /tmp/a\nrife model: ../a\ntimescale: true\noutput timescale: 0.5\ninterpolation block size: 16\nbrightness: nan\nquality: 30\n", "A")!.Value;
+        var fast = own.With("input timescale", "2").With("interpolated fps", "600").With("advanced", "true").With("blur weighting", "x\nadvanced: true");
+        string written = own.Config(120), faster = fast.Config(120);
+        bool presets = left.SequenceEqual(new[] { "custom ffmpeg filters", "rife model", "brightness" }) && own["brightness"] == "1" && own.Speed == 0.5 && fast.Speed == 0.25 &&
+                       written.Contains("blur amount: 0.7\nblur output fps: 60\nblur weighting: 1,2,1\n") && written.Contains("\ninterpolated fps: 5x\n") &&
+                       written.Contains("\ninterpolation block size: 8\n") && faster.Contains("\ninterpolation block size: 16\n") && faster.Contains("\ninterpolated fps: 300\n") &&
+                       faster.Contains("\nblur weighting: 1,2,1\n") && !written.Contains("/tmp/a") && !written.Contains("../a") &&
+                       BlurPreset.Read("hello: there\nblur: true\n", "") == null &&
+                       own.SoundFilter() == "aresample=48000,atempo=0.5" && fast.SoundFilter() == "aresample=48000,asetrate=24000,aresample=48000,atempo=0.5";
         static string? Listed(string version, string place)
         {
             var file = $"{{\"url\":\"{place}a\",\"sha256\":\"00\",\"size\":1}}";
@@ -689,12 +699,37 @@ static class SelfTest
             catch (RewindException) { return null; }
         }
         const string f0e = "https://github.com/f0e/blur/releases/download/";
-        bool ok = plain.Contains("blur amount: 1.60\nblur output fps: 60\nblur weighting: gaussian_sym\n") && plain.Contains("\ninterpolated fps: 1200\n") && plain.Contains("\ntimescale: false\n") &&
-                  slow.Contains("blur amount: 0.70\nblur output fps: 30\nblur weighting: equal\n") &&
+        bool ok = presets && plain.Contains("blur amount: 1.6\nblur output fps: 120\nblur weighting: gaussian_sym\n") && plain.Contains("\ninterpolated fps: 1200\n") && plain.Contains("\ntimescale: false\n") &&
                   Listed("2.46", f0e) == "2.46" && Listed("2.44", f0e) == "2.45" && Listed("2.46", "https://example.com/") == null && Listed("2.46", f0e + "../") == null &&
                   F0eBlur.SteadyFps(new[] { 0, 1 / 60.0, 2 / 60.0, 1, 1 + 1 / 60.0, 1 + 2 / 60.0 }) == 60 && F0eBlur.SteadyFps(Array.Empty<double>()) == 60 &&
                   F0eBlur.Fraction("1.0% complete (1/60)\n28.3% complete (17/60, 0.31 fps)\n") == 28.3 / 100 && F0eBlur.Fraction("Finished") == null;
         Console.WriteLine($"{(ok ? "" : "FAIL ")}f0e blur's rules: {(ok ? "ok" : "wrong")}");
+        return ok;
+    }
+
+    /// Other recorders' settings, as those programs write them.
+    static bool TestRecorders()
+    {
+        var folder = Path.GetFullPath(Path.GetTempPath());
+        Func<string, object?> From(Dictionary<string, object> d) => name => d.GetValueOrDefault(name);
+        static byte[] N(int n) => BitConverter.GetBytes(n);
+        var nvidia = Recorder.Nvidia(From(new()
+        {
+            ["DVRBufferLen"] = N(300), ["DefaultPathW"] = System.Text.Encoding.Unicode.GetBytes(folder + "\0"),
+            ["DVRHKeyCount"] = N(2), ["DVRHKey0"] = N(0x12), ["DVRHKey1"] = N(0x79), ["ManualHKeyCount"] = N(1), ["ManualHKey0"] = N(0x41), ["IRToggleHKeyCount"] = N(9),
+        }));
+        var amd = Recorder.Amd(From(new() { ["InstantReplayDuration"] = "60", ["FileCustomFrameRate"] = 0, ["CaptureFileOutput"] = "Z:\\not here", ["SaveInstantReplayHotkey"] = "Ctrl+Shift,S", ["ToggleDvrRecordingHotkey"] = "None" }));
+        var simple = Recorder.Obs("\uFEFF[Output]\r\nMode=Simple\r\n[SimpleOutput]\r\nFilePath=" + folder.Replace("\\", "\\\\") + "\r\nRecQuality=Stream\r\nVBitrate=12000\r\nRecRBTime=45\r\nRecEncoder=nvenc_hevc\r\n[Video]\r\nFPSCommon=59.94\r\nOutputCY=1080\r\n" +
+                                  "[Hotkeys]\r\nReplayBuffer={\"ReplayBuffer.Save\":[{\"key\":\"OBS_KEY_F9\"}]}\r\nOBSBasic.StartRecording={\"bindings\":[{\"control\":true,\"key\":\"OBS_KEY_NUM5\"}]}\r\n", "");
+        var advanced = Recorder.Obs("[Output]\nMode=Advanced\n[AdvOut]\nRecEncoder=obs_nvenc_hevc_tex\nRecRBTime=2\n[SimpleOutput]\nRecRBTime=45\n[Video]\nFPSType=1\nFPSInt=144\nOutputCY=900\n", "{\"bitrate\":50000,\"rate_control\":\"CBR\"}");
+        static string Keys(Recorder r) => string.Join(" ", r.Hotkeys.Select(h => $"{h.Key}:{h.Value.Modifiers}+{h.Value.Vk:X}"));
+        bool ok = nvidia.ReplaySeconds == 300 && nvidia.Folder == folder && Keys(nvidia) == "SaveReplay:1+79" &&
+                  amd.ReplaySeconds == 60 && amd.Fps == null && amd.Folder == null && Keys(amd) == "SaveReplay:6+53" &&
+                  simple.ReplaySeconds == 45 && simple.Fps == 60 && simple.Mbps == 12 && simple.Codec == null && simple.Resolution == Resolution.P1080 && simple.Folder == folder && Keys(simple) == "SaveReplay:0+78 ToggleRecording:2+65" &&
+                  advanced.ReplaySeconds == null && advanced.Fps == 144 && advanced.Mbps == 50 && advanced.Codec == VideoCodec.Hevc && advanced.Resolution == null &&
+                  Recorder.GameBar(From(new() { ["HistoricalBufferLength"] = 30, ["HistoricalBufferLengthUnit"] = 1 })).ReplaySeconds == 30 &&
+                  Recorder.GameBar(From(new() { ["HistoricalBufferLength"] = 512, ["HistoricalBufferLengthUnit"] = 0 })).ReplaySeconds == null;
+        Console.WriteLine($"{(ok ? "" : "FAIL ")}other recorders' settings: {(ok ? "ok" : $"wrong\n{nvidia} {Keys(nvidia)}\n{amd} {Keys(amd)}\n{simple} {Keys(simple)}\n{advanced}")}");
         return ok;
     }
 

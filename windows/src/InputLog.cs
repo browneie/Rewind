@@ -150,6 +150,9 @@ sealed class InputTrack(List<(double T, InputKeys Keys)> changes)
     }
 
     /// The part from `start` to `end`, timed from `start`. Null when nothing was pressed in it.
+    /// The same keys for a part that starts at `from` and plays `speed` times as fast.
+    public InputTrack Paced(double from, double speed) => new(Changes.Select(c => ((c.T - from) / speed, c.Keys)).ToList());
+
     public InputTrack? Part(double start, double end)
     {
         var part = new List<(double T, InputKeys Keys)> { (0, At(start)) };

@@ -250,7 +250,7 @@ final class Settings: ObservableObject {
         static let inputs = "recordInputs", recap = "sessionRecap", phone = "phoneAccess", phoneKey = "phoneKey", games = "gameSettings"
         static let notesSeen = "whatsNewSeen"
         static let saveMP3 = "saveMP3", clipConverter = "clipConverter", saveGIF = "saveGIF", inputKeys = "inputKeys", inputPlace = "inputPlace"
-        static let blur = "blur", blurAmount = "blurAmount", blurFps = "blurFps", blurSmoothness = "blurSmoothness", blurStyle = "blurStyle"
+        static let blur = "blur", blurPresets = "blurPresets", blurPreset = "blurPreset"
     }
 
     @Published var displayID: UInt32 { didSet { d.set(Int(displayID), forKey: K.display) } }
@@ -312,11 +312,28 @@ final class Settings: ObservableObject {
     @Published var sessionRecap: Bool { didSet { d.set(sessionRecap, forKey: K.recap) } }
     /// Motion blur in Trim.
     @Published var blur: Bool { didSet { d.set(blur, forKey: K.blur) } }
-    @Published var blurOptions: BlurOptions {
-        didSet {
-            d.set(blurOptions.amount, forKey: K.blurAmount); d.set(blurOptions.fps, forKey: K.blurFps)
-            d.set(blurOptions.smoothness, forKey: K.blurSmoothness); d.set(blurOptions.style, forKey: K.blurStyle)
+    /// Never empty.
+    @Published var blurPresets: [BlurPreset] { didSet { d.set(try? JSONEncoder().encode(blurPresets), forKey: K.blurPresets) } }
+    @Published var blurPreset: String { didSet { d.set(blurPreset, forKey: K.blurPreset) } }
+    /// The preset that's picked.
+    var blurNow: BlurPreset {
+        get { blurPresets.first { $0.name == blurPreset } ?? blurPresets[0] }
+        set {
+            guard let i = blurPresets.firstIndex(where: { $0.name == blurNow.name }) else { return }
+            blurPresets[i] = newValue
+            blurPreset = newValue.name
         }
+    }
+    /// Adds a preset under its name, or "name 2" when that's taken, and picks it.
+    func addBlurPreset(_ preset: BlurPreset) {
+        var new = preset
+        new.name = freeBlurName(preset.name)
+        blurPresets.append(new)
+        blurPreset = new.name
+    }
+    func freeBlurName(_ name: String) -> String {
+        let taken = Set(blurPresets.map(\.name))
+        return taken.contains(name) ? (2...).lazy.map { "\(name) \($0)" }.first { !taken.contains($0) }! : name
     }
     /// Add-ons: the MP3 button, and what Trim saves as.
     @Published var saveMP3: Bool { didSet { d.set(saveMP3, forKey: K.saveMP3) } }
@@ -355,7 +372,7 @@ final class Settings: ObservableObject {
             K.resolution: 0, K.cursor: true, K.sysAudio: true, K.mic: false, K.mixMic: true,
             K.replay: 120, K.longReplayGB: 50, K.startReplay: true, K.cleanup: false, K.cleanupDays: 14,
             K.layout: OverlayLayout.panes.rawValue, K.accent: Int(Theme.defaultAccent), K.dim: 0.6, K.showHotkeys: true, K.playerSize: Theme.defaultPlayerSize, K.customMbps: 20, K.autoUpdate: true, K.shareLimit: 10, K.recap: true,
-            K.saveMP3: true, K.clipConverter: true, K.saveGIF: true, K.inputKeys: Int(InputKey.usual), K.blurAmount: BlurOptions().amount, K.blurSmoothness: BlurOptions().smoothness,
+            K.saveMP3: true, K.clipConverter: true, K.saveGIF: true, K.inputKeys: Int(InputKey.usual),
         ])
         displayID = UInt32(clamping: d.integer(forKey: K.display))
         captureAppID = d.string(forKey: K.appID) ?? ""
@@ -396,9 +413,9 @@ final class Settings: ObservableObject {
         inputKeys = UInt32(clamping: d.integer(forKey: K.inputKeys))
         inputPlace = InputPlace(rawValue: d.string(forKey: K.inputPlace) ?? "") ?? .bottomLeft
         blur = d.bool(forKey: K.blur)
-        blurOptions = BlurOptions(amount: min(max(d.double(forKey: K.blurAmount), BlurOptions.amounts.lowerBound), BlurOptions.amounts.upperBound),
-                                  fps: max(d.integer(forKey: K.blurFps), 0), smoothness: min(max(d.integer(forKey: K.blurSmoothness), 60), 4800),
-                                  style: d.string(forKey: K.blurStyle).flatMap { saved in BlurOptions.styles.first { $0.0 == saved }?.0 } ?? BlurOptions().style)
+        let presets = d.data(forKey: K.blurPresets).flatMap { try? JSONDecoder().decode([BlurPreset].self, from: $0) } ?? []
+        blurPresets = presets.isEmpty ? BlurPreset.usual : presets
+        blurPreset = d.string(forKey: K.blurPreset) ?? ""
         phoneAccess = d.bool(forKey: K.phone)
         phoneKey = d.string(forKey: K.phoneKey) ?? ""
         gameSettings = d.data(forKey: K.games).flatMap { try? JSONDecoder().decode([String: GameSettings].self, from: $0) } ?? [:]

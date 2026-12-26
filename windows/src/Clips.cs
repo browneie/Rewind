@@ -1635,7 +1635,7 @@ sealed class ClipView : StackPanel
         int[]? audio = saveAs!.AudioChoice;
         var volumes = saveAs.Volumes;
         var keys = saveAs.DrawKeys && format != ExportFormat.Gif && inputs != null ? new InputOverlay(inputs, s.InputKeys, s.InputPlace) : null;
-        var blur = s.Blur && SaveAsRow.AddBlur && F0eBlur.Installed && format != ExportFormat.Gif ? s.BlurOptions : null;
+        var blur = s.Blur && SaveAsRow.AddBlur && F0eBlur.Installed && format != ExportFormat.Gif ? s.BlurNow : null;
         string doing = format == ExportFormat.Gif ? "Making the GIF" : blur != null ? "Blurring" : keys != null ? "Drawing your keys" : $"Converting to {format.Label()}";
         bool sound = audio is not { Length: 0 };
         string with = audio is { Length: > 0 } ? " with " + saveAs.ChosenNames : sound ? "" : " without sound";
@@ -1688,7 +1688,8 @@ sealed class ClipView : StackPanel
                 var ui = Dispatcher;
                 await ClipConverter.ConvertAsync(source, start, end, format, quality, dest,
                     pr => ui.BeginInvoke(() => saveAs?.ShowProgress(doing, pr)), audio, volumes, keys, blur);
-                ClipTags.Copy(source, dest, (start, end), inputs: keys == null);
+                ClipTags.Copy(source, dest, (start, end), inputs: keys == null && (blur?.Speed ?? 1) == 1);
+                if (blur != null && blur.Speed != 1) ClipTags.Set(dest, ClipTags.Marks, null); // their times are off now
                 ClipLibrary.Refresh();
                 long after = 0;
                 try { after = new FileInfo(dest).Length; } catch { }
@@ -1943,23 +1944,10 @@ sealed class SaveAsRow : StackPanel
         blurRow.Visibility = s.Blur && !gif ? Visibility.Visible : Visibility.Collapsed;
         blurRow.Children.Clear();
         blurRow.Children.Add(RowLabel("Blur"));
-        Pill(blurRow, "Motion blur", AddBlur, "Blurs what moves in the saved clip. More options are in Settings, Add-ons", () => AddBlur = !AddBlur);
+        Pill(blurRow, "Motion blur", AddBlur, "Blurs what moves in the saved clip. Change its presets in Settings, Add-ons", () => AddBlur = !AddBlur);
         if (s.Blur && AddBlur && !gif)
-        {
-            var amount = Theme.Text($"{s.BlurOptions.Amount:F1}", 10.5, FontWeights.SemiBold, p.TextBrush);
-            amount.VerticalAlignment = VerticalAlignment.Center;
-            amount.Margin = new Thickness(Theme.S(8), 0, Theme.S(8), 0);
-            var bar = new QualitySlider(p) { Width = Theme.S(110), Height = Theme.S(20), Margin = new Thickness(Theme.S(5), 0, 0, 0), Value = (int)Math.Round(s.BlurOptions.Amount / BlurOptions.Most * 100), ToolTip = "Blur amount" };
-            bar.Changed += v =>
-            {
-                s.BlurOptions = s.BlurOptions with { Amount = Math.Max(Math.Round(v / 100.0 * BlurOptions.Most, 1), 0.1) };
-                amount.Text = $"{s.BlurOptions.Amount:F1}";
-            };
-            blurRow.Children.Add(bar);
-            blurRow.Children.Add(amount);
-            foreach (var (label, style) in BlurOptions.Styles)
-                Pill(blurRow, label, s.BlurOptions.Style == style, "How the blur is blended", () => s.BlurOptions = s.BlurOptions with { Style = style });
-        }
+            foreach (var preset in s.BlurPresets)
+                Pill(blurRow, preset.Name, s.BlurNow == preset, "Use this blur preset", () => s.PickBlur(preset.Name));
 
         void Pill(Panel row, string label, bool on, string tip, Action click)
         {

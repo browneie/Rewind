@@ -865,14 +865,23 @@ enum SelfTest {
 
     /// f0e blur's settings, frame rates and progress. (The Windows self-test has the same examples.)
     private static func testBlurRules() -> Bool {
-        let plain = F0eBlur.config(BlurOptions(fps: 60), clipFps: 120)
+        let plain = BlurPreset.usual[0].config(clipFps: 120)
+        let (own, left) = BlurPreset.read("[blur v2.45]\n\n- blur\nblur: true\nblur amount: 0.7\nblur output fps: 60\nblur weighting: 1,2,1\ninterpolated fps: 5x\ncustom ffmpeg filters: -y /tmp/a\nrife model: ../a\ntimescale: true\noutput timescale: 0.5\ninterpolation block size: 16\nbrightness: nan\nquality: 30\n", name: "A") ?? (BlurPreset(name: ""), [])
+        var fast = own
+        for (k, v) in ["input timescale": "2", "interpolated fps": "600", "advanced": "true", "blur weighting": "x\nadvanced: true"] { fast[k] = v }
+        let written = own.config(clipFps: 120), faster = fast.config(clipFps: 120)
+        let presets = left == ["custom ffmpeg filters", "rife model", "brightness"] && own["brightness"] == "1" && own.speed == 0.5 && fast.speed == 0.25
+            && written.contains("blur amount: 0.7\nblur output fps: 60\nblur weighting: 1,2,1\n") && written.contains("\ninterpolated fps: 5x\n")
+            && written.contains("\ninterpolation block size: 8\n") && faster.contains("\ninterpolation block size: 16\n") && faster.contains("\ninterpolated fps: 300\n")
+            && faster.contains("\nblur weighting: 1,2,1\n") && !written.contains("/tmp/a") && !written.contains("../a")
+            && BlurPreset.read("hello: there\nblur: true\n", name: "") == nil
+            && F0eBlur.soundFilter(own) == "aresample=48000,atempo=0.5" && F0eBlur.soundFilter(fast) == "aresample=48000,asetrate=24000,aresample=48000,atempo=0.5"
         func listed(_ version: String, _ place: String) -> String? {
             let file = "{\"url\":\"\(place)a\",\"sha256\":\"00\",\"size\":1}"
             return try? BlurRelease.newest(in: Data("{\"blur\":{\"version\":\"\(version)\",\"mac\":[\(file),\(file)],\"windows\":[\(file)]}}".utf8)).version
         }
         let f0e = "https://github.com/f0e/blur/releases/download/"
-        let ok = plain.contains("blur amount: 1.60\nblur output fps: 60\nblur weighting: gaussian_sym\n") && plain.contains("\ninterpolated fps: 1200\n") && plain.contains("\ntimescale: false\n")
-            && F0eBlur.config(BlurOptions(amount: 0.7, fps: 60, style: "equal"), clipFps: 30).contains("blur amount: 0.70\nblur output fps: 30\nblur weighting: equal\n")
+        let ok = presets && plain.contains("blur amount: 1.6\nblur output fps: 120\nblur weighting: gaussian_sym\n") && plain.contains("\ninterpolated fps: 1200\n") && plain.contains("\ntimescale: false\n")
             && listed("2.46", f0e) == "2.46" && listed("2.44", f0e) == "2.45" && listed("2.46", "https://example.com/") == nil && listed("2.46", f0e + "../") == nil
             && F0eBlur.steadyFps([0, 1 / 60, 2 / 60, 1, 1 + 1 / 60, 1 + 2 / 60]) == 60 && F0eBlur.steadyFps([]) == 60
             && F0eBlur.fraction("1.0% complete (1/60)\n28.3% complete (17/60, 0.31 fps)\n") == 28.3 / 100 && F0eBlur.fraction("Finished") == nil

@@ -1,22 +1,6 @@
 import AVFoundation
 import CryptoKit
 
-/// Settings → Add-ons → Motion blur. The names in brackets are f0e blur's own.
-struct BlurOptions: Equatable {
-    /// How long each frame's blur is (blur amount).
-    var amount = 1.6 { didSet { amount = (amount * 10).rounded() / 10 } }
-    /// The new clip's frame rate, 0 for the clip's own (blur output fps).
-    var fps = 0
-    /// How many frames a second are made up to blend together (interpolated fps).
-    var smoothness = 1200
-    /// How those are blended (blur weighting).
-    var style = "gaussian_sym"
-
-    static let amounts = 0.1...4.0
-    static let smoothnesses = [(600, "600"), (1200, "1200"), (2400, "2400")]
-    static let styles = [("gaussian_sym", "Soft"), ("equal", "Even"), ("pyramid", "Pyramid"), ("vegas", "Vegas")]
-}
-
 /// One version of f0e blur: where its files are and what they have to be.
 struct BlurRelease: Decodable {
     struct File: Decodable { let url: URL; let sha256: String; let size: Int64 }
@@ -110,42 +94,46 @@ enum F0eBlur {
         return sha.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    /// What's written for blur to follow.
-    static func config(_ o: BlurOptions, clipFps: Int) -> String {
-        [
-            "[blur v2.45]", "blur: true", String(format: "blur amount: %.2f", locale: Locale(identifier: "en_US_POSIX"), o.amount),
-            "blur output fps: \(o.fps > 0 ? min(o.fps, clipFps) : clipFps)", "blur weighting: \(o.style)",
-            "interpolate: true", "interpolated fps: \(max(o.smoothness, clipFps))", "interpolation method: svp",
-            "deduplicate: true", "deduplicate method: svp", "timescale: false", "preview: false", "advanced: true", "video container: mp4",
-            // Without B-frames, which the Windows app's reader doesn't know.
-            "custom ffmpeg filters: -c:v libx264 -preset veryfast -crf 10 -bf 0", "debug: false",
-        ].joined(separator: "\n") + "\n"
-    }
-
     private static let lock = NSLock()
     nonisolated(unsafe) private static var running: Process?
     /// Rewind is quitting.
     static func stop() { lock.withLock { running?.terminate() } }
 
-    /// Blurs `range` of a clip and calls `use` with a silent video of it that starts at 0.
-    static func render(_ source: URL, range: CMTimeRange, options: BlurOptions, progress: @escaping @MainActor (Double) -> Void,
-                       _ use: (URL) async throws -> Void) async throws {
+    /// Blurs `range` of a clip and calls `use` with a silent video of it that starts at 0. When the preset changes the speed, it
+    /// also gets the sounds of `heard` at that speed.
+    static func render(_ source: URL, range: CMTimeRange, preset: BlurPreset, heard: URL, progress: @escaping @MainActor (Double) -> Void,
+                       _ use: (_ picture: URL, _ sound: URL?) async throws -> Void) async throws {
         guard isInstalled else { throw RewindError("f0e blur isn't downloaded yet. Get it in Settings, Add-ons.") }
         let fm = FileManager.default
         let work = fm.temporaryDirectory.appendingPathComponent("Rewind-blur-\(UUID().uuidString)")
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: work) }
         let part = work.appendingPathComponent("part.mp4"), config = work.appendingPathComponent("blur.cfg"), blurred = work.appendingPathComponent("blurred.mp4")
-        let fps = try await steadyFps(source)
+        let fps = try await steadyFps(source), speed = preset.speed, ffmpeg = app.appendingPathComponent("Contents/Resources/ffmpeg/ffmpeg")
+        let cut = ["-nostdin", "-loglevel", "error", "-ss", String(range.start.seconds), "-t", String(range.duration.seconds), "-i"]
         // Rewind's clips only have frames when something moved. blur counts on a steady rate, or it would play too fast.
-        try await run(app.appendingPathComponent("Contents/Resources/ffmpeg/ffmpeg"), [
-            "-nostdin", "-loglevel", "error", "-ss", String(range.start.seconds), "-t", String(range.duration.seconds), "-i", source.path,
-            "-map", "0:v:0", "-vf", "fps=\(fps):start_time=0", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", part.path,
-        ], home: work)
-        try Self.config(options, clipFps: fps).write(to: config, atomically: true, encoding: .utf8)
+        try await run(ffmpeg, cut + [source.path, "-map", "0:v:0", "-vf", "fps=\(fps):start_time=0" + (speed == 1 ? "" : ",setpts=N/(\(Double(fps) * speed)*TB)")]
+            + (speed == 1 ? [] : ["-r", String(Double(fps) * speed)])
+            + ["-t", String(range.duration.seconds / speed), // the last frame may have stayed on screen past the end
+               "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", part.path], home: work)
+        var sound: URL?
+        if speed != 1, try await !AVURLAsset(url: heard).loadTracks(withMediaType: .audio).isEmpty {
+            let file = work.appendingPathComponent("sound.mp4")
+            try await run(ffmpeg, cut + [heard.path, "-map", "0:a", "-af", soundFilter(preset), "-c:a", "aac", "-b:a", "256k", file.path], home: work)
+            sound = file
+        }
+        try preset.config(clipFps: fps).write(to: config, atomically: true, encoding: .utf8)
         try await run(program, ["-i", part.path, "-o", blurred.path, "-c", config.path], home: work, progress: progress)
         guard fm.fileExists(atPath: blurred.path) else { throw RewindError("blur couldn't do this clip. Try a shorter part.") }
-        try await use(blurred)
+        try await use(blurred, sound)
+    }
+
+    /// The sound at the preset's speed, the way blur does it: the input changes the pitch, the output only when asked.
+    static func soundFilter(_ p: BlurPreset) -> String {
+        func pitched(_ by: Double) -> [String] { ["asetrate=\(Int((48000 * by).rounded()))", "aresample=48000"] }
+        let out = p.outputScale // one atempo only goes down to half speed
+        return (["aresample=48000"] + (p.inputScale == 1 ? [] : pitched(1 / p.inputScale))
+            + (out == 1 ? [] : p.on("adjust timescaled audio pitch") ? pitched(out) : out < 0.5 ? ["atempo=\(out.squareRoot())", "atempo=\(out.squareRoot())"] : ["atempo=\(out)"])).joined(separator: ",")
     }
 
     /// The rate frames come at while the picture moves: the usual gap between two.
