@@ -10,7 +10,7 @@ A ShadowPlay-style screen recorder for macOS. Rewind keeps the last few minutes 
 
 ## Features
 
-- **Instant Replay**: keep the last 15 seconds to 20 minutes and save it with one key. Saving doesn't re-encode, so it's near-instant. Turn on **Long replays** to go back hours: older footage of your games is kept on the drive, up to a limit you set.
+- **Instant Replay**: keep the last 15 seconds to 20 minutes and save it with one key. Saving doesn't re-encode, so it's near-instant. Turn on **Long replays** to go back hours: older footage of your games is kept on the drive, up to a limit you set. Turning Instant Replay off then saves the whole session, with the replays you already saved highlighted under the player.
 - **Recording and screenshots**: these run alongside Instant Replay. Screenshots are full-resolution PNGs.
 - **Record a display or one app**: pick an app (a game, say) and only its windows and sound are recorded.
 - **Hardware encoding**: H.264 or HEVC on the Apple media engine, at up to 240 fps. Light on the CPU and GPU while you play.
@@ -18,8 +18,8 @@ A ShadowPlay-style screen recorder for macOS. Rewind keeps the last few minutes 
 - **Overlay** (⌥Z): works over fullscreen games. You can play, trim, convert and delete clips right in the overlay, and change every setting there too. It has five layouts.
 - **Trim and convert**: cut a clip without re-encoding it. You hear the sounds you've picked at their volumes while you trim.
 - **Add-ons** (Settings → Add-ons): install only what you want. Save as MP3, Save as GIF, and a converter to H.264 or HEVC at any quality from "much smaller file" to "original". You can also [make your own](https://github.com/browneie/rewind-addons).
-- **Session recap**: when a game closes, Rewind offers the clips you saved in it to keep or delete.
-- **Motion blur** (Settings → Add-ons): blur what moves in a clip when you trim it, with [f0e's blur](https://github.com/f0e/blur), a separate program that Rewind downloads if you ask for it. On a Mac it needs Apple silicon. Off by default.
+- **Session recap** (Settings → Add-ons): when a game closes, Rewind offers the clips you saved in it to keep or delete.
+- **Motion blur** (Settings → Add-ons): blur what moves in a clip when you trim it, with [f0e's blur](https://github.com/f0e/blur), a separate program that Rewind downloads if you ask for it. Versions after 2.8.0 have a **Stop** button to end a blur early. On a Mac it needs Apple silicon. Off by default.
 - **Keys and clicks** (Settings → Add-ons): draw the keys you pressed on a clip when you trim it. You pick which keys and mouse buttons, and where they go. Others are never looked at, and only while a game is in front.
 - **Favourites**, with an optional copy in a second folder, **Undo** for deletes, **Save frame**, and dragging clips straight out of the overlay.
 - **Settings per game**: another resolution, frame rate or quality while a game is open.
