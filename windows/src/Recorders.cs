@@ -18,6 +18,10 @@ sealed record Recorder(string Name)
 
     bool Empty => (ReplaySeconds ?? Fps ?? Mbps) == null && Resolution == null && Codec == null && Folder == null && Hotkeys.Count == 0;
 
+    public const string NvidiaKey = @"Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS", AmdKey = @"Software\AMD\DVR",
+                        GameBarKey = @"Software\Microsoft\Windows\CurrentVersion\GameDVR";
+    public static string ObsFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "obs-studio");
+
     /// The ones on this PC.
     public static List<Recorder> Find()
     {
@@ -27,10 +31,10 @@ sealed record Recorder(string Name)
             try { if (read() is { Empty: false } r) found.Add(r); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException or JsonException) { Log.Error($"reading {name}'s settings", e); }
         }
-        Add("OBS", () => Obs(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "obs-studio")));
-        Add("NVIDIA", () => FromKey(@"Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS", Nvidia));
-        Add("AMD", () => FromKey(@"Software\AMD\DVR", Amd));
-        Add("Xbox Game Bar", () => FromKey(@"Software\Microsoft\Windows\CurrentVersion\GameDVR", GameBar));
+        Add("OBS", () => Obs(ObsFolder));
+        Add("NVIDIA", () => FromKey(NvidiaKey, Nvidia));
+        Add("AMD", () => FromKey(AmdKey, Amd));
+        Add("Xbox Game Bar", () => FromKey(GameBarKey, GameBar));
         return found;
     }
 
